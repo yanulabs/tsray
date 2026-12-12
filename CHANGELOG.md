@@ -8,6 +8,11 @@
   directly from CI with a bypass token, uses Node.js 24 for staged-publishing support, and
   supports manual dispatch for an existing tag.
 
+### Fixed
+
+- `tsray diff --fail-on` now rejects unknown gate names with exit code `2` and lists the valid
+  gates, instead of recording them and exiting `0`.
+
 ## 0.2.1 — 2026-11-26
 
 ### Changed

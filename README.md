@@ -207,7 +207,8 @@ tsray diff main --fail-on cycles,breaking_api,dead_code,untested_hotspots
 tsray diff origin/main . --format md
 ```
 
-Gates exit `1`; a missing repository or unresolvable ref exits `2`. Temporary worktrees are
+Gates exit `1`; a missing repository or unresolvable ref exits `2`. An unknown `--fail-on` gate
+name is rejected before indexing and exits `2` with the valid gate names. Temporary worktrees are
 always removed.
 
 The base worktree initializes and checks out gitlinked submodules at `base-ref`, mirrors same-commit

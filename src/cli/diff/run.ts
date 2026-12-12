@@ -15,6 +15,8 @@ import {
   prepareBaseWorktree,
 } from "./worktree.js";
 
+export const DIFF_GATES = ["cycles", "breaking_api", "dead_code", "untested_hotspots"];
+
 export function runArchitecturalDiff(
   repoPath: string,
   baseRef: string,

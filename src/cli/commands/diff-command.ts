@@ -1,4 +1,5 @@
 import {
+  DIFF_GATES,
   GitDiffError,
   diffMarkdown,
   runArchitecturalDiff,
@@ -6,6 +7,7 @@ import {
 import {
   boolValue,
   stringValue,
+  UsageError,
   type CliValues,
 } from "../command-context.js";
 
@@ -16,6 +18,12 @@ export function handleDiff(rest: string[], values: CliValues): void {
     .split(",")
     .map((gate) => gate.trim())
     .filter(Boolean);
+  const unknownGates = gates.filter((gate) => !DIFF_GATES.includes(gate));
+  if (unknownGates.length > 0) {
+    throw new UsageError(
+      `unknown --fail-on gate: ${unknownGates.join(", ")} (valid gates: ${DIFF_GATES.join(", ")})`
+    );
+  }
   try {
     const result = runArchitecturalDiff(target, baseRef, gates, {
       tsconfig: stringValue(values.tsconfig),
