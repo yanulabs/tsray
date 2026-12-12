@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
+import { workerScriptPath } from "../src/index/indexer/parallel-runner.js";
 import { findImplementations, getDeadCode } from "../src/index/queries.js";
 
 const workspace = fileURLToPath(new URL("./fixtures/workspace", import.meta.url));
@@ -97,5 +98,11 @@ describe("workspace and project references", () => {
     expect(hidden?.kind).toBe("method");
     expect(hidden?.exported).toBe(false);
     expect(getDeadCode(snapshot, false).some((symbol) => symbol.name === "hidden")).toBe(false);
+  });
+
+  it("resolves the parallel worker script under index/worker.js", () => {
+    const resolved = workerScriptPath().replace(/\\/g, "/");
+    expect(resolved.endsWith("/index/worker.js")).toBe(true);
+    expect(resolved.includes("/index/indexer/worker.js")).toBe(false);
   });
 });
