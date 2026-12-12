@@ -69,8 +69,7 @@ export function validateCssBindings(
 
     const file = relativePosix(input.root, binding.targetCssFile);
     const classes = defined.get(file);
-    if (!classes || classes.size === 0) continue;
-    if (hasMatchingClass(classes, binding.className)) continue;
+    if (classes && hasMatchingClass(classes, binding.className)) continue;
 
     diagnostics.push({
       severity: "error",
