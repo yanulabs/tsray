@@ -85,6 +85,8 @@ export function loadConfig(root: string): TsrayConfig {
   return {
     entrypoints: stringArray(raw.entrypoints),
     exclude: stringArray(raw.exclude),
+    projects: stringArray(raw.projects),
+    includeTestConfigs: typeof raw.includeTestConfigs === "boolean" ? raw.includeTestConfigs : true,
     projectId: typeof raw.projectId === "string" && raw.projectId.trim() ? raw.projectId.trim() : undefined,
     summaries: {
       promptVersion:
@@ -132,6 +134,30 @@ function configReferences(configPath: string, seen: Set<string>): string[] {
     nested.push(...configReferences(reference, seen));
   }
   return [...references, ...nested];
+}
+
+const SIBLING_TEST_TSCONFIGS = [
+  "tsconfig.test.json",
+  "tsconfig.spec.json",
+  "tsconfig.vitest.json",
+  "tsconfig.jest.json",
+] as const;
+
+export function isTestTsconfigPath(configPath: string): boolean {
+  const base = path.basename(configPath).toLowerCase();
+  return /^tsconfig\.(?:test|spec|vitest|jest)\.json$/.test(base);
+}
+
+function discoverSiblingTestConfigs(primaryTsconfigPath: string): string[] {
+  const directory = path.dirname(primaryTsconfigPath);
+  const found: string[] = [];
+  for (const name of SIBLING_TEST_TSCONFIGS) {
+    const candidate = path.join(directory, name);
+    if (candidate !== primaryTsconfigPath && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      found.push(candidate);
+    }
+  }
+  return found;
 }
 
 function discoverWorkspaceConfigs(root: string): string[] {
@@ -191,6 +217,23 @@ export function resolveProject(
 
   if (primaryTsconfigPath) {
     for (const reference of configReferences(primaryTsconfigPath, new Set())) {
+      configSet.add(reference);
+    }
+    if (!options.tsconfig && config.includeTestConfigs) {
+      for (const sibling of discoverSiblingTestConfigs(primaryTsconfigPath)) {
+        configSet.add(sibling);
+        for (const reference of configReferences(sibling, new Set())) {
+          configSet.add(reference);
+        }
+      }
+    }
+  }
+
+  for (const extraProject of config.projects) {
+    const resolved = resolveReferencedTsconfig(path.resolve(root, extraProject));
+    if (!resolved) continue;
+    configSet.add(resolved);
+    for (const reference of configReferences(resolved, new Set())) {
       configSet.add(reference);
     }
   }
