@@ -4,6 +4,7 @@ import type {
   IndexSnapshot,
   SymbolRecord,
 } from "../types.js";
+import { detectPackageManager } from "../../util/package-manager.js";
 import { graphOf, isTestPath } from "./graph-index.js";
 
 function toImpactSymbol(symbol: SymbolRecord): ImpactSymbol {
@@ -91,6 +92,11 @@ export function getImpactAnalysis(
           ? "medium"
           : "low";
   const testFiles = [...impactedTests].sort();
+  const pm = detectPackageManager(snapshot.root);
+  const testCommand =
+    pm === "npm"
+      ? `npm test -- ${testFiles.join(" ")}`
+      : `${pm} test ${testFiles.join(" ")}`;
 
   return {
     target,
@@ -105,9 +111,9 @@ export function getImpactAnalysis(
     impactedTestFiles: testFiles,
     transitiveCount,
     suggestedCommands: [
-      ...(testFiles.length > 0 ? [`npm test -- ${testFiles.join(" ")}`] : []),
-      "npm run typecheck",
-      "npm run build",
+      ...(testFiles.length > 0 ? [testCommand] : []),
+      `${pm} run typecheck`,
+      `${pm} run build`,
     ],
   };
 }

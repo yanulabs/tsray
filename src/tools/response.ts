@@ -145,7 +145,7 @@ export function applyJsonBudget(
     }
 
     const arrays: Array<ArrayCandidate> = [];
-    const strings: Array<{ value: string; path: string }> = [];
+    const strings: Array<StringCandidate> = [];
     collectCandidates(cloned, "", arrays, strings);
 
     const largestArray = arrays.sort((a, b) => b.value.length - a.value.length)[0];
@@ -167,7 +167,7 @@ export function applyJsonBudget(
     const longestString = strings.sort((a, b) => b.value.length - a.value.length)[0];
     if (longestString && longestString.value.length > 200) {
       const keep = Math.max(100, Math.floor(longestString.value.length / 2));
-      setAtPath(cloned, longestString.path, `${longestString.value.slice(0, keep)}…`);
+      longestString.set(`${longestString.value.slice(0, keep)}…`);
       addPath(paths, metadata.truncated_paths, longestString.path);
       continue;
     }
@@ -226,6 +226,12 @@ interface ArrayCandidate {
   parent?: Record<string, unknown>;
   key?: string;
   root?: Record<string, unknown>;
+}
+
+interface StringCandidate {
+  value: string;
+  path: string;
+  set(next: string): void;
 }
 
 const PAGINATION_KEYS: Record<string, { offset: string; limit: string; next: string; total: string }> = {
@@ -368,15 +374,27 @@ function collectCandidates(
   value: unknown,
   path: string,
   arrays: Array<ArrayCandidate>,
-  strings: Array<{ value: string; path: string }>,
+  strings: Array<StringCandidate>,
   parent?: Record<string, unknown>,
   key?: string,
-  root?: Record<string, unknown>
+  root?: Record<string, unknown>,
+  setter?: (next: string) => void
 ): void {
   if (Array.isArray(value)) {
     if (path !== "_response.truncated_paths") arrays.push({ value, path, parent, key, root });
     for (let index = 0; index < value.length; index++) {
-      collectCandidates(value[index], `${path}[${index}]`, arrays, strings, undefined, undefined, root);
+      collectCandidates(
+        value[index],
+        `${path}[${index}]`,
+        arrays,
+        strings,
+        undefined,
+        undefined,
+        root,
+        (next) => {
+          value[index] = next;
+        }
+      );
     }
     return;
   }
@@ -390,26 +408,15 @@ function collectCandidates(
         strings,
         value,
         childKey,
-        root ?? value
+        root ?? value,
+        (next) => {
+          value[childKey] = next;
+        }
       );
     }
     return;
   }
-  if (typeof value === "string" && path !== "_response.preview") {
-    strings.push({ value, path });
+  if (typeof value === "string" && path !== "_response.preview" && setter) {
+    strings.push({ value, path, set: setter });
   }
-}
-
-function setAtPath(root: unknown, path: string, value: string): void {
-  const tokens = path.match(/[^.[\]]+/g);
-  if (!tokens || tokens.length === 0) return;
-  let current: unknown = root;
-  for (let index = 0; index < tokens.length - 1; index++) {
-    if (Array.isArray(current)) current = current[Number(tokens[index])];
-    else if (isRecord(current)) current = current[tokens[index]!];
-    else return;
-  }
-  const last = tokens[tokens.length - 1]!;
-  if (Array.isArray(current)) current[Number(last)] = value;
-  else if (isRecord(current)) current[last] = value;
 }

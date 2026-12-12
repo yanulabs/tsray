@@ -74,4 +74,31 @@ describe("tool runner detection", () => {
     expect(result.stdout.endsWith("TAIL")).toBe(true);
     expect(result.stdout.length).toBeLessThan(250008);
   });
+
+  it("avoids duplicate --run flags for vitest run and supports scoped files and workspace packages", () => {
+    const root = temporaryPackage({
+      scripts: { test: "vitest run", typecheck: "tsc --noEmit", lint: "eslint ." },
+      devDependencies: { vitest: "^5.0.0" },
+    });
+    fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const config = loadConfig(root);
+
+    expect(detectTestRunner(root, config).command).toBe("pnpm run test");
+    expect(
+      detectTestRunner(root, config, { files: ["test/foo.test.ts"], pkg: "@scope/web" }).command
+    ).toBe("pnpm --filter @scope/web run test test/foo.test.ts");
+    expect(
+      detectLintRunner(root, config, { files: ["src/index.ts"] }).command
+    ).toBe("pnpm run lint src/index.ts");
+    expect(
+      detectTypecheckRunner(root, config, { pkg: "@scope/web" }).command
+    ).toBe("pnpm --filter @scope/web run typecheck");
+
+    expect(() => detectTestRunner(root, config, { files: ["../escape.test.ts"] })).toThrow(
+      /escapes project root/
+    );
+    expect(() => detectTestRunner(root, config, { pkg: "bad;rm -rf /" })).toThrow(
+      /Invalid package filter/
+    );
+  });
 });

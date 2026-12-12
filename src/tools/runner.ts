@@ -2,7 +2,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { TsrayConfig } from "../index/types.js";
-import { readJsonFile } from "../util/paths.js";
+import { detectPackageManager, type PackageManager } from "../util/package-manager.js";
+import { readJsonFile, toPosix } from "../util/paths.js";
+
+export interface RunnerScope {
+  files?: readonly string[];
+  pkg?: string;
+}
 
 export interface RunnerCommand {
   available: boolean;
@@ -85,7 +91,16 @@ export async function runCommand(
 
     const terminate = (signal: NodeJS.Signals): void => {
       if (!child.pid) return;
-      if (!isWindows) {
+      if (isWindows) {
+        try {
+          spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+          }).unref();
+          return;
+        } catch {
+          // Fall back to direct child kill.
+        }
+      } else {
         try {
           process.kill(-child.pid, signal);
           return;
@@ -140,24 +155,55 @@ export async function runCommand(
   });
 }
 
-function packageManager(root: string): string {
-  if (fs.existsSync(path.join(root, "pnpm-lock.yaml"))) return "pnpm";
-  if (fs.existsSync(path.join(root, "yarn.lock"))) return "yarn";
-  if (fs.existsSync(path.join(root, "bun.lock")) || fs.existsSync(path.join(root, "bun.lockb"))) return "bun";
-  return "npm";
+export function sanitizeRunnerFiles(root: string, files?: readonly string[]): string[] {
+  if (!files || files.length === 0) return [];
+  const rootResolved = path.resolve(root);
+  const validated: string[] = [];
+  for (const raw of files) {
+    const trimmed = raw.trim();
+    if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+      throw new Error(`Invalid file filter: ${JSON.stringify(raw)}`);
+    }
+    const resolved = path.resolve(rootResolved, trimmed);
+    const relative = path.relative(rootResolved, resolved);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new Error(`File filter escapes project root: ${JSON.stringify(raw)}`);
+    }
+    validated.push(toPosix(relative));
+  }
+  return validated;
 }
 
-function scriptCommand(manager: string, script: string): string {
+export function sanitizePackageFilter(pkg?: string): string | undefined {
+  if (!pkg) return undefined;
+  const trimmed = pkg.trim();
+  if (!trimmed) return undefined;
+  if (!/^[@A-Za-z0-9._/-]+$/.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(`Invalid package filter: ${JSON.stringify(pkg)}`);
+  }
+  return trimmed;
+}
+
+function scriptCommand(manager: PackageManager, script: string, pkg?: string): string {
   switch (manager) {
     case "pnpm":
-      return `pnpm run ${script}`;
+      return pkg ? `pnpm --filter ${quote(pkg)} run ${script}` : `pnpm run ${script}`;
     case "yarn":
-      return `yarn run ${script}`;
+      return pkg ? `yarn workspace ${quote(pkg)} run ${script}` : `yarn run ${script}`;
     case "bun":
-      return `bun run ${script}`;
+      return pkg ? `bun --filter ${quote(pkg)} run ${script}` : `bun run ${script}`;
     default:
-      return `npm run ${script}`;
+      return pkg ? `npm --workspace ${quote(pkg)} run ${script}` : `npm run ${script}`;
   }
+}
+
+function appendFileArgs(command: string, files: readonly string[], needsSeparator: boolean): string {
+  if (files.length === 0) return command;
+  const quoted = files.map(quote).join(" ");
+  if (needsSeparator && !command.includes(" -- ")) {
+    return `${command} -- ${quoted}`;
+  }
+  return `${command} ${quoted}`;
 }
 
 function localBin(root: string, name: string): string | null {
@@ -173,45 +219,84 @@ function readPackage(root: string): {
   return readJsonFile(path.join(root, "package.json")) ?? {};
 }
 
-export function detectTestRunner(root: string, config: TsrayConfig): RunnerCommand {
+export function detectTestRunner(
+  root: string,
+  config: TsrayConfig,
+  scope: RunnerScope = {}
+): RunnerCommand {
   const pkg = readPackage(root);
   const scripts = pkg.scripts ?? {};
   const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-  const manager = packageManager(root);
+  const manager = detectPackageManager(root);
+  const files = sanitizeRunnerFiles(root, scope.files);
+  const pkgFilter = sanitizePackageFilter(scope.pkg);
 
   if (config.runner.test) {
-    return { available: true, command: config.runner.test, source: "tsray.json runner.test" };
+    return {
+      available: true,
+      command: appendFileArgs(config.runner.test, files, false),
+      source: "tsray.json runner.test",
+    };
   }
 
   if (scripts.test) {
     const script = scripts.test;
-    const suffix = /vitest/.test(script)
+    const vitestNeedsRun =
+      /\bvitest\b/.test(script) && !/\bvitest\s+run\b/.test(script) && !/--run\b/.test(script);
+    const jestNeedsCi =
+      /\bjest\b/.test(script) && !/--ci\b/.test(script) && !/--watchAll=false\b/.test(script);
+    const suffix = vitestNeedsRun
       ? " -- --run"
-      : /jest/.test(script)
+      : jestNeedsCi
         ? " -- --ci --watchAll=false"
         : "";
+    const base = `${scriptCommand(manager, "test", pkgFilter)}${suffix}`;
     return {
       available: true,
-      command: `${scriptCommand(manager, "test")}${suffix}`,
+      command: appendFileArgs(base, files, manager === "npm"),
       source: "package.json#scripts.test",
     };
   }
 
   if (deps.vitest) {
     const bin = localBin(root, "vitest");
-    if (bin) return { available: true, command: `${quote(bin)} run`, source: "vitest devDependency" };
+    if (bin) {
+      return {
+        available: true,
+        command: appendFileArgs(`${quote(bin)} run`, files, false),
+        source: "vitest devDependency",
+      };
+    }
   }
   if (deps.jest) {
     const bin = localBin(root, "jest");
-    if (bin) return { available: true, command: `${quote(bin)} --ci`, source: "jest devDependency" };
+    if (bin) {
+      return {
+        available: true,
+        command: appendFileArgs(`${quote(bin)} --ci`, files, false),
+        source: "jest devDependency",
+      };
+    }
   }
   if (fs.existsSync(path.join(root, "vitest.config.ts")) || fs.existsSync(path.join(root, "vitest.config.js"))) {
     const bin = localBin(root, "vitest");
-    if (bin) return { available: true, command: `${quote(bin)} run`, source: "vitest config" };
+    if (bin) {
+      return {
+        available: true,
+        command: appendFileArgs(`${quote(bin)} run`, files, false),
+        source: "vitest config",
+      };
+    }
   }
   if (fs.existsSync(path.join(root, "jest.config.ts")) || fs.existsSync(path.join(root, "jest.config.js"))) {
     const bin = localBin(root, "jest");
-    if (bin) return { available: true, command: `${quote(bin)} --ci`, source: "jest config" };
+    if (bin) {
+      return {
+        available: true,
+        command: appendFileArgs(`${quote(bin)} --ci`, files, false),
+        source: "jest config",
+      };
+    }
   }
 
   return {
@@ -222,10 +307,15 @@ export function detectTestRunner(root: string, config: TsrayConfig): RunnerComma
   };
 }
 
-export function detectTypecheckRunner(root: string, config: TsrayConfig): RunnerCommand {
+export function detectTypecheckRunner(
+  root: string,
+  config: TsrayConfig,
+  scope: Pick<RunnerScope, "pkg"> = {}
+): RunnerCommand {
   const pkg = readPackage(root);
   const scripts = pkg.scripts ?? {};
-  const manager = packageManager(root);
+  const manager = detectPackageManager(root);
+  const pkgFilter = sanitizePackageFilter(scope.pkg);
   if (config.runner.typecheck) {
     return { available: true, command: config.runner.typecheck, source: "tsray.json runner.typecheck" };
   }
@@ -233,7 +323,7 @@ export function detectTypecheckRunner(root: string, config: TsrayConfig): Runner
   if (script) {
     return {
       available: true,
-      command: scriptCommand(manager, script),
+      command: scriptCommand(manager, script, pkgFilter),
       source: `package.json#scripts.${script}`,
     };
   }
@@ -247,22 +337,39 @@ export function detectTypecheckRunner(root: string, config: TsrayConfig): Runner
   };
 }
 
-export function detectLintRunner(root: string, config: TsrayConfig): RunnerCommand {
+export function detectLintRunner(
+  root: string,
+  config: TsrayConfig,
+  scope: RunnerScope = {}
+): RunnerCommand {
   const pkg = readPackage(root);
   const scripts = pkg.scripts ?? {};
-  const manager = packageManager(root);
+  const manager = detectPackageManager(root);
+  const files = sanitizeRunnerFiles(root, scope.files);
+  const pkgFilter = sanitizePackageFilter(scope.pkg);
   if (config.runner.lint) {
-    return { available: true, command: config.runner.lint, source: "tsray.json runner.lint" };
+    return {
+      available: true,
+      command: appendFileArgs(config.runner.lint, files, false),
+      source: "tsray.json runner.lint",
+    };
   }
   if (scripts.lint) {
-    return { available: true, command: scriptCommand(manager, "lint"), source: "package.json#scripts.lint" };
+    return {
+      available: true,
+      command: appendFileArgs(scriptCommand(manager, "lint", pkgFilter), files, manager === "npm"),
+      source: "package.json#scripts.lint",
+    };
   }
   if (
     fs.existsSync(path.join(root, "biome.json")) ||
     fs.existsSync(path.join(root, "biome.jsonc"))
   ) {
     const bin = localBin(root, "biome");
-    if (bin) return { available: true, command: `${quote(bin)} check .`, source: "biome config" };
+    if (bin) {
+      const target = files.length > 0 ? files.map(quote).join(" ") : ".";
+      return { available: true, command: `${quote(bin)} check ${target}`, source: "biome config" };
+    }
   }
   if (
     fs.existsSync(path.join(root, "eslint.config.js")) ||
@@ -272,7 +379,10 @@ export function detectLintRunner(root: string, config: TsrayConfig): RunnerComma
     fs.existsSync(path.join(root, ".eslintrc.cjs"))
   ) {
     const bin = localBin(root, "eslint");
-    if (bin) return { available: true, command: `${quote(bin)} .`, source: "eslint config" };
+    if (bin) {
+      const target = files.length > 0 ? files.map(quote).join(" ") : ".";
+      return { available: true, command: `${quote(bin)} ${target}`, source: "eslint config" };
+    }
   }
   return {
     available: false,
@@ -283,5 +393,9 @@ export function detectLintRunner(root: string, config: TsrayConfig): RunnerComma
 }
 
 function quote(value: string): string {
-  return /[\s"'$`\\]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value;
+  if (!/[\s"'$`\\;&|<>()!?*[\]{}~]/.test(value)) return value;
+  if (process.platform === "win32") {
+    return `"${value.replace(/"/g, '\\"')}"`;
+  }
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }

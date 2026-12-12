@@ -255,4 +255,22 @@ describe("agent response controls", () => {
     const text = textToolResult("a".repeat(5000), 1000);
     expect((text.content[0] as { text: string }).text.length).toBeLessThanOrEqual(1000);
   });
+
+  it("preserves structured JSON when truncating strings under dotted or bracketed keys", () => {
+    const payload = {
+      groups: {
+        "src/foo.ts": {
+          text: "x".repeat(5000),
+        },
+        ".card[data-active]": {
+          note: "y".repeat(3000),
+        },
+      },
+    };
+    const result = applyJsonBudget(payload, 800);
+    const budgeted = result.value as Record<string, unknown>;
+    expect(budgeted).not.toHaveProperty("preview");
+    expect(budgeted).toHaveProperty("groups");
+    expect(JSON.stringify(budgeted, null, 2).length).toBeLessThanOrEqual(800);
+  });
 });

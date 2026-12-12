@@ -57,7 +57,14 @@ export function registerCssTools(context: ToolContext): void {
           indexed_at: analysis.indexedAt,
           css_files: analysis.files,
           tailwind_files: analysis.tailwindFiles,
-          stats: analysis.stats,
+          stats: {
+            css_files: analysis.stats.cssFiles,
+            rules: analysis.stats.rules,
+            declarations: analysis.stats.declarations,
+            variables: analysis.stats.variables,
+            bindings: analysis.stats.bindings,
+            layers: analysis.stats.layers,
+          },
           error_count: errors.length,
           warning_count: analysis.diagnostics.length - errors.length,
           possibly_unused_global_classes: analysis.diagnostics.filter(

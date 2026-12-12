@@ -38,18 +38,15 @@ export function registerProjectTools(context: ToolContext): void {
         workers_spawned: 0,
         diagnostics_cached: 0,
       };
+      const trimMessage = (message: string, max = 200): string =>
+        message.length > max ? `${message.slice(0, max - 1)}…` : message;
       const summary = {
         project_id: snapshot.projectId,
-        projectId: snapshot.projectId,
         root: snapshot.root,
         index_state: status.index_state,
-        indexState: status.index_state,
         indexed_at: snapshot.indexedAt,
-        indexedAt: snapshot.indexedAt,
         duration_ms: snapshot.durationMs,
-        durationMs: snapshot.durationMs,
         graph_digest: snapshot.graphDigest,
-        graphDigest: snapshot.graphDigest,
         files: snapshot.filesCount,
         symbols: snapshot.symbols.size,
         edges: snapshot.edges.length,
@@ -60,14 +57,16 @@ export function registerProjectTools(context: ToolContext): void {
         ...metrics,
         prod_errors: snapshot.prodErrors
           .slice(0, 5)
-          .map((item) =>
-            `${item.file}:${item.line} TS${item.code} ${item.message}`.slice(0, 50)
+          .map(
+            (item) =>
+              `${item.file}:${item.line} TS${item.code} ${trimMessage(item.message)}`
           ),
         prod_errors_truncated: snapshot.prodErrors.length > 5,
         warnings: snapshot.warnings
           .slice(0, 5)
-          .map((item) =>
-            `${item.file}:${item.line} TS${item.code} ${item.message}`.slice(0, 50)
+          .map(
+            (item) =>
+              `${item.file}:${item.line} TS${item.code} ${trimMessage(item.message)}`
           ),
         warnings_truncated: snapshot.warnings.length > 5,
         db_path: storage.db_path,
@@ -93,8 +92,11 @@ export function registerProjectTools(context: ToolContext): void {
       const projectConfigs = allConfigs.slice(offset, offset + limit);
       const diagnosticSample = (items: typeof snapshot.prodErrors) =>
         items.slice(0, 5).map((item) => ({
-          ...item,
-          message: item.message.slice(0, 60),
+          file: item.file,
+          line: item.line,
+          code: item.code,
+          message: trimMessage(item.message),
+          is_test: item.isTest,
         }));
       const hasMore = offset + projects.length < allProjects.length;
       return jsonResult(
@@ -104,16 +106,11 @@ export function registerProjectTools(context: ToolContext): void {
           warnings: undefined,
           prod_errors_truncated: undefined,
           warnings_truncated: undefined,
-          projectId: undefined,
-          indexState: undefined,
-          indexedAt: undefined,
-          durationMs: undefined,
-          graphDigest: undefined,
           version: VERSION,
           tsconfig_path: snapshot.tsconfigPath,
           project_configs: projectConfigs.map((project) => ({
             path: project.path,
-            fileCount: project.fileCount,
+            file_count: project.fileCount,
           })),
           projects,
           total_projects: allProjects.length,
