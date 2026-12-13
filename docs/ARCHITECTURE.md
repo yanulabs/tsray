@@ -315,7 +315,10 @@ The integration layer:
   block, then validates the result with `smol-toml`;
 - writes atomically, preserves existing permissions, defaults new config files to `0600`,
   follows symlinks, and refuses JSONC rather than risking corruption;
-- uses `serve ${workspaceFolder}` for Antigravity's `/` working-directory behavior;
+- writes Antigravity entries without `${workspaceFolder}` because the client does not
+  expand it; project-scope installs pin the entry's `cwd` to the project root (the client
+  spawns stdio servers at `/`), while global installs leave pinning to `MCP_CWD` or
+  explicit arguments;
 - installs/removes the bundled skill as a copy or symlink without deleting its source.
 
 The Makefile and npm scripts are thin wrappers around these CLI commands. OpenCode reloads

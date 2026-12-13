@@ -91,7 +91,13 @@ export async function runMcpIntegration(options: McpIntegrationOptions): Promise
     const format = options.format
       ? validateFormat(options.format)
       : hintedTarget ?? inferConfigFormat(file);
-    selected = [{ format, path: file }];
+    // A workspace Antigravity config (<root>/.agents/mcp_config.json) is
+    // pinned to its project root; global configs are left unpinned.
+    const pinnedCwd =
+      format === "antigravity" && path.basename(path.dirname(file)) === ".agents"
+        ? path.dirname(path.dirname(file))
+        : undefined;
+    selected = [{ format, path: file, ...(pinnedCwd ? { cwd: pinnedCwd } : {}) }];
   } else {
     const selection = await selectTargets({
       action: options.action,

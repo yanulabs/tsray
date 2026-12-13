@@ -16,6 +16,8 @@ export interface ConfigLocation {
   target?: McpTarget;
   format: ConfigFormat;
   path: string;
+  /** Working directory pinned into the entry (Antigravity project installs). */
+  cwd?: string;
 }
 
 export interface McpCommand {

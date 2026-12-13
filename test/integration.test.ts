@@ -12,6 +12,7 @@ import {
   validateServerName,
 } from "../src/integration/config.js";
 import {
+  configLocationForTarget,
   getMcpConfigPath,
   getSkillBasePath,
   openCodeJsoncSibling,
@@ -120,7 +121,7 @@ describe("MCP JSON configuration", () => {
     expect(readJson(antigravity).mcpServers).toEqual({
       tsray: {
         command: command.command,
-        args: ["serve", "${workspaceFolder}"],
+        args: ["serve"],
         disabled: false,
       },
     });
@@ -135,10 +136,53 @@ describe("MCP JSON configuration", () => {
     expect(readJson(nodeStyle).mcpServers).toEqual({
       tsray: {
         command: command.command,
-        args: ["/tmp/tsray.js", "serve", "${workspaceFolder}"],
+        args: ["/tmp/tsray.js", "serve"],
         disabled: false,
       },
     });
+
+    const pinned = path.join(root, "pinned.json");
+    applyMcpConfig(
+      { format: "antigravity", path: pinned, cwd: "/repo/project" },
+      "install",
+      "tsray",
+      { command: command.command, args: ["serve"] }
+    );
+    expect(readJson(pinned).mcpServers).toEqual({
+      tsray: {
+        command: command.command,
+        args: ["serve"],
+        disabled: false,
+        cwd: "/repo/project",
+      },
+    });
+
+    const explicit = path.join(root, "explicit.json");
+    applyMcpConfig(
+      { format: "antigravity", path: explicit, cwd: "/repo/project" },
+      "install",
+      "tsray",
+      { command: command.command, args: ["serve"], cwd: "/repo/explicit" }
+    );
+    const explicitEntry = (readJson(explicit).mcpServers as Record<string, Record<string, unknown>>).tsray;
+    expect(explicitEntry?.cwd).toBe("/repo/explicit");
+  });
+
+  it("pins Antigravity project locations to the project root only", () => {
+    const root = temporary();
+    const project = configLocationForTarget("antigravity", "project", {
+      home: root,
+      projectRoot: "/repo/project",
+    });
+    expect(project.path).toBe(path.join("/repo", "project", ".agents", "mcp_config.json"));
+    expect(project.cwd).toBe(path.resolve("/repo/project"));
+
+    const global = configLocationForTarget("antigravity", "global", {
+      home: root,
+      projectRoot: "/repo/project",
+    });
+    expect(global.path).toBe(path.join(root, ".gemini", "config", "mcp_config.json"));
+    expect(global.cwd).toBeUndefined();
   });
 
   it("follows symlinks without replacing them", () => {
@@ -260,7 +304,7 @@ describe("client paths and validation", () => {
       "/path with spaces",
       "--flag",
     ]);
-    expect(splitArgs("serve ${workspaceFolder}")).toEqual(["serve", "${workspaceFolder}"]);
+    expect(splitArgs("serve ${HOME}")).toEqual(["serve", "${HOME}"]);
     expect(() => splitArgs('serve "unterminated')).toThrow(ConfigError);
     expect(() => validateServerName("bad name")).toThrow(ConfigError);
     expect(() => validateSkillName("../bad")).toThrow(ConfigError);

@@ -8,6 +8,13 @@
   directly from CI with a bypass token, uses Node.js 24 for staged-publishing support, and
   supports manual dispatch for an existing tag.
 
+### Fixed
+
+- Antigravity MCP installation no longer appends `${workspaceFolder}` to the server arguments;
+  Antigravity does not expand the variable, so the server received it as a literal path.
+  Project-scope Antigravity installs now pin the entry's `cwd` to the project root instead,
+  since Antigravity spawns stdio servers at `/`.
+
 ## 0.2.1 — 2026-11-26
 
 ### Changed

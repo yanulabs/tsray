@@ -332,9 +332,11 @@ opencode mcp add tsray --global -- node /absolute/path/to/tsray/dist/cli/index.j
 ```
 
 OpenCode V2 reloads MCP configuration automatically; verify with `opencode mcp list`.
-Other clients may need a restart. Antigravity spawns stdio servers with `cwd /`, so the
-installer uses `serve ${workspaceFolder}` unless explicit arguments or `MCP_CWD` are
-provided.
+Other clients may need a restart. Antigravity spawns stdio servers with `cwd /` and does
+not expand `${workspaceFolder}`, so the installer never injects that variable. A
+project-scope Antigravity install instead pins the entry's absolute `cwd` to the project
+root; for a global install, use `MCP_CWD` or pass the repository path in `MCP_ARGS`
+(for example `serve /path/to/repo`) to pin a repository.
 
 The generated OpenCode entry is:
 

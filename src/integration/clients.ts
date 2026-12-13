@@ -142,7 +142,16 @@ export function configLocationForTarget(
   scope: IntegrationScope,
   options: ClientPathOptions = {}
 ): ConfigLocation {
-  return { target, format: target, path: getMcpConfigPath(target, scope, options) };
+  const { projectRoot } = defaults(options);
+  return {
+    target,
+    format: target,
+    path: getMcpConfigPath(target, scope, options),
+    // Antigravity spawns stdio servers at cwd / and does not expand
+    // ${workspaceFolder}; a project-scope entry is pinned to the project
+    // root so `serve` (default ".") resolves to the workspace.
+    ...(target === "antigravity" && scope === "project" ? { cwd: projectRoot } : {}),
+  };
 }
 
 export function targetFromToken(token: string): McpTarget | null {
