@@ -37,7 +37,7 @@ export function objectChild(parent: JsonObject, key: string): JsonObject {
   return value;
 }
 
-export function jsonEntry(format: ConfigFormat, command: McpCommand): JsonObject {
+export function jsonEntry(format: ConfigFormat, command: McpCommand, pinnedCwd?: string): JsonObject {
   if (format === "opencode") {
     return {
       type: "local",
@@ -54,15 +54,14 @@ export function jsonEntry(format: ConfigFormat, command: McpCommand): JsonObject
     };
   }
   if (format === "antigravity") {
-    const serveIndex = command.args.indexOf("serve");
-    const args = serveIndex >= 0 && serveIndex === command.args.length - 1
-      ? [...command.args, "${workspaceFolder}"]
-      : command.args;
+    // Antigravity does not expand ${workspaceFolder} and spawns stdio servers
+    // at cwd /, so never inject the variable; pin the project root via cwd.
+    const cwd = command.cwd ?? pinnedCwd;
     return {
       command: command.command,
-      args,
+      args: command.args,
       disabled: false,
-      ...(command.cwd ? { cwd: command.cwd } : {}),
+      ...(cwd ? { cwd } : {}),
     };
   }
   return {
@@ -71,12 +70,12 @@ export function jsonEntry(format: ConfigFormat, command: McpCommand): JsonObject
   };
 }
 
-export function installJson(data: JsonObject, format: ConfigFormat, name: string, command: McpCommand): void {
+export function installJson(data: JsonObject, format: ConfigFormat, name: string, command: McpCommand, pinnedCwd?: string): void {
   if (format === "opencode") {
     const mcp = objectChild(data, "mcp");
     const servers = objectChild(mcp, "servers");
     delete mcp[name];
-    servers[name] = jsonEntry(format, command);
+    servers[name] = jsonEntry(format, command, pinnedCwd);
     if (!("$schema" in data)) {
       const ordered = { $schema: "https://opencode.ai/config.json", ...data };
       for (const key of Object.keys(data)) delete data[key];
@@ -85,7 +84,7 @@ export function installJson(data: JsonObject, format: ConfigFormat, name: string
     return;
   }
   const servers = objectChild(data, "mcpServers");
-  servers[name] = jsonEntry(format, command);
+  servers[name] = jsonEntry(format, command, pinnedCwd);
 }
 
 export function removeJson(data: JsonObject, format: ConfigFormat, name: string): boolean {

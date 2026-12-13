@@ -55,7 +55,7 @@ export function applyMcpConfig(
     return { path: writablePath(location.path), format: location.format, before, after, changed: true, result: "removed" };
   }
 
-  installJson(data, location.format, name, command);
+  installJson(data, location.format, name, command, location.cwd);
   const rendered = `${JSON.stringify(data, null, 2)}\n`;
   const changed = before !== rendered;
   if (!options.dryRun && changed) saveJson(location.path, data, mode);
