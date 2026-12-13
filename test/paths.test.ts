@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { canonicalizeTypeText, isEntrypointFile, loadConfig, readPackageEntrypoints, resolveProject } from "../src/util/paths.js";
+import { TsReactIndexer } from "../src/index/indexer.js";
+import { getHotspots } from "../src/index/queries.js";
 
 const cleanup: string[] = [];
 
@@ -95,5 +97,51 @@ describe("project metadata", () => {
     expect(
       project.tsconfigPaths.some((file) => file.endsWith(path.join("packages", "lib", "tsconfig.json")))
     ).toBe(true);
+  });
+
+  it("discovers sibling tsconfig.test.json and computes test reachability for split-tsconfig repos", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-test-config-"));
+    cleanup.push(root);
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.mkdirSync(path.join(root, "test"), { recursive: true });
+    fs.mkdirSync(path.join(root, "web", "src"), { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "split-app" }));
+    fs.writeFileSync(
+      path.join(root, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(root, "tsconfig.test.json"),
+      JSON.stringify({ extends: "./tsconfig.json", include: ["src", "test"] })
+    );
+    fs.writeFileSync(
+      path.join(root, "web", "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(root, "src", "math.ts"),
+      "export function compute(x: number): number { return x > 0 ? x * 2 : -x; }\n"
+    );
+    fs.writeFileSync(
+      path.join(root, "test", "math.test.ts"),
+      'import { compute } from "../src/math";\nexport const result = compute(3);\n'
+    );
+    fs.writeFileSync(path.join(root, "web", "src", "ui.ts"), "export const uiVersion = 1;\n");
+
+    const project = resolveProject(root);
+    expect(project.tsconfigPaths.some((file) => file.endsWith("tsconfig.test.json"))).toBe(true);
+
+    const snapshot = new TsReactIndexer(root, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    const hotspot = getHotspots(snapshot, 50).find((h) => h.name === "compute");
+    expect(hotspot?.testReachable).toBe(true);
+
+    fs.writeFileSync(
+      path.join(root, "tsray.json"),
+      JSON.stringify({ includeTestConfigs: false, projects: ["web/tsconfig.json"] })
+    );
+    const configured = resolveProject(root);
+    expect(configured.tsconfigPaths.some((file) => file.endsWith("tsconfig.test.json"))).toBe(false);
+    expect(configured.tsconfigPaths.some((file) => file.endsWith(path.join("web", "tsconfig.json")))).toBe(true);
   });
 });

@@ -15,12 +15,43 @@ import {
   prepareBaseWorktree,
 } from "./worktree.js";
 
+export const VALID_DIFF_GATES = [
+  "cycles",
+  "breaking_api",
+  "dead_code",
+  "untested_hotspots",
+] as const;
+
+export type DiffGate = (typeof VALID_DIFF_GATES)[number];
+
+export class InvalidDiffGateError extends Error {
+  readonly unknownGates: string[];
+
+  constructor(unknownGates: string[]) {
+    super(
+      `unknown --fail-on gate(s): ${unknownGates.join(", ")} (valid gates: ${VALID_DIFF_GATES.join(", ")})`
+    );
+    this.name = "InvalidDiffGateError";
+    this.unknownGates = unknownGates;
+  }
+}
+
+export function validateDiffGates(gates: readonly string[]): DiffGate[] {
+  const valid = new Set<string>(VALID_DIFF_GATES);
+  const unknown = gates.filter((gate) => !valid.has(gate));
+  if (unknown.length > 0) {
+    throw new InvalidDiffGateError([...new Set(unknown)]);
+  }
+  return gates as DiffGate[];
+}
+
 export function runArchitecturalDiff(
   repoPath: string,
   baseRef: string,
   failOnGates: string[],
   indexerOptions: IndexerOptions = {}
 ): DiffResult {
+  const validatedGates = validateDiffGates(failOnGates);
   const headIndexer = new TsReactIndexer(repoPath, indexerOptions);
   const seedPath = resolveDbPaths(headIndexer.root, headIndexer.projectId, process.env.TSRAY_DB).workingPath;
   const seed = process.env.TSRAY_DIFF_SEED !== "0" && seedPath !== ":memory:"
@@ -69,7 +100,10 @@ export function runArchitecturalDiff(
     const baseIndexer = new TsReactIndexer(baseTarget, baseOptions);
     if (seed) baseIndexer.setProjectCache(seed);
     const baseSnapshot = baseIndexer.buildIndex({ fullDiagnostics: true });
-    assertTrackedConfigsDiscovered(temporary, baseTarget, baseSnapshot.tsconfigPaths);
+    assertTrackedConfigsDiscovered(temporary, baseTarget, baseSnapshot.tsconfigPaths, {
+      workspace: baseIndexer.workspace,
+      exclude: baseIndexer.config.exclude,
+    });
     if (process.env.TSRAY_DIFF_PROFILE === "1") {
       const baseMetrics = baseSnapshot.projectMetrics;
       const headMetrics = headSnapshot.projectMetrics;
@@ -179,10 +213,10 @@ export function runArchitecturalDiff(
       }));
 
     const failedGates: string[] = [];
-    if (failOnGates.includes("cycles") && newCycles.length > 0) failedGates.push("cycles");
-    if (failOnGates.includes("breaking_api") && breakingApi.length > 0) failedGates.push("breaking_api");
-    if (failOnGates.includes("dead_code") && newDeadCode.length > 0) failedGates.push("dead_code");
-    if (failOnGates.includes("untested_hotspots") && newUntestedHotspots.length > 0) {
+    if (validatedGates.includes("cycles") && newCycles.length > 0) failedGates.push("cycles");
+    if (validatedGates.includes("breaking_api") && breakingApi.length > 0) failedGates.push("breaking_api");
+    if (validatedGates.includes("dead_code") && newDeadCode.length > 0) failedGates.push("dead_code");
+    if (validatedGates.includes("untested_hotspots") && newUntestedHotspots.length > 0) {
       failedGates.push("untested_hotspots");
     }
 
@@ -190,7 +224,7 @@ export function runArchitecturalDiff(
       base_ref: baseRef,
       head_ref: headSha,
       root: headIndexer.root,
-      gates: failOnGates,
+      gates: validatedGates,
       failed_gates: failedGates,
       new_cycles: newCycles,
       resolved_cycles: resolvedCycles,

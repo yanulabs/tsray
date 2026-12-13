@@ -4,7 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-import { diffMarkdown, prepareBaseWorktree, runArchitecturalDiff } from "../src/cli/diff.js";
+import {
+  InvalidDiffGateError,
+  diffMarkdown,
+  prepareBaseWorktree,
+  runArchitecturalDiff,
+  validateDiffGates,
+} from "../src/cli/diff.js";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { DualCacheStore } from "../src/cache/store.js";
 
@@ -223,4 +229,44 @@ describe("architectural diff", () => {
     expect(markdown).toContain("## Breaking API Changes");
     expect(markdown).toContain("## New Dead Code");
   }, 120_000);
+
+  it("allows non-workspace repos with extra tracked fixture or sub-app tsconfigs", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-extra-tsconfig-"));
+    cleanup.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "extra-tsconfig-app", private: true }));
+    write(
+      repo,
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    write(repo, "src/index.ts", "export function greet(): string { return 'hi'; }\n");
+    write(
+      repo,
+      "test/fixtures/sample/tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+    );
+    write(
+      repo,
+      "web/tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+    );
+    git(repo, ["init", "-q"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "base"]);
+
+    const result = runArchitecturalDiff(repo, "HEAD", [], { parallel: false });
+    expect(result.base_prod_errors).toBe(0);
+    expect(result.head_prod_errors).toBe(0);
+  }, 60_000);
+
+  it("rejects unknown --fail-on gate names instead of silently ignoring them", () => {
+    expect(validateDiffGates(["cycles", "breaking_api", "dead_code", "untested_hotspots"])).toEqual([
+      "cycles",
+      "breaking_api",
+      "dead_code",
+      "untested_hotspots",
+    ]);
+    expect(() => validateDiffGates(["breaking-api", "cycle"])).toThrow(InvalidDiffGateError);
+    expect(() => runArchitecturalDiff(fixture, "HEAD", ["unknown_gate"])).toThrow(InvalidDiffGateError);
+  });
 });

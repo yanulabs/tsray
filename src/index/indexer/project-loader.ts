@@ -4,6 +4,7 @@ import type { resolveProject } from "../../util/paths.js";
 import {
   isExcluded,
   isSourceFile,
+  isTestTsconfigPath,
   resolveReferencedTsconfig,
   toPosix,
 } from "../../util/paths.js";
@@ -88,12 +89,17 @@ export function loadProjects(
 
     if (parsed.length === 0) throw new Error(`No TypeScript project could be loaded from ${root}`);
 
-    // A file can be included by several configs (for example tsconfig.app and
-    // tsconfig.lib). Assign it once, preferring the broadest applicable config
-    // so tests and demos are not lost or checked under a library-only config.
+    // A file can be included by several configs (for example tsconfig.json and
+    // tsconfig.test.json). Assign production configs before test configs so
+    // production sources keep their production compiler options, while test
+    // configs still own test files and contribute test-reachability edges.
     const candidates = parsed
       .filter((project) => project.fileNames.length > 0)
-      .sort((a, b) => b.fileNames.length - a.fileNames.length || a.path.localeCompare(b.path));
+      .sort((a, b) => {
+        const testOrder = Number(isTestTsconfigPath(a.path)) - Number(isTestTsconfigPath(b.path));
+        if (testOrder !== 0) return testOrder;
+        return b.fileNames.length - a.fileNames.length || a.path.localeCompare(b.path);
+      });
     const files = new Set<string>();
     for (const project of candidates) {
       for (const file of project.fileNames) {
