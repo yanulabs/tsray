@@ -62,13 +62,31 @@ export function extractVarRefs(value: string): CssVariableReference[] {
   return refs;
 }
 
+const TAILWIND_COLOR_VAR =
+  /^--color-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose|black|white)(?:-.+)?$/;
+const TAILWIND_THEME_VAR =
+  /^(?:--font-(?:sans|serif|mono)|--text-(?:xs|sm|base|lg|xl|[2-9]xl)|--radius(?:-(?:none|xs|sm|md|lg|xl|2xl|3xl|4xl|full))?|--shadow(?:-(?:2xs|xs|sm|md|lg|xl|2xl|inner|none))?|--inset-shadow(?:-(?:2xs|xs|sm|md|lg|xl|2xl|inner|none))?|--drop-shadow(?:-(?:2xs|xs|sm|md|lg|xl|2xl|inner|none))?|--spacing|--animate-(?:spin|ping|pulse|bounce)|--breakpoint-(?:sm|md|lg|xl|2xl))$/;
+
+/**
+ * Whether a custom property belongs to Tailwind CSS v4's default theme.
+ * Those variables are defined by the framework's bundled theme stylesheet
+ * (pulled in via `@import "tailwindcss"`), so source-only analysis cannot
+ * see their definitions.
+ */
+export function isTailwindDefaultThemeVar(name: string): boolean {
+  return TAILWIND_COLOR_VAR.test(name) || TAILWIND_THEME_VAR.test(name);
+}
+
 /**
  * Validates custom-property definitions and references across every analyzed
  * stylesheet. Cycles are reported once per strongly-connected name set.
+ * `isFrameworkDefined` optionally recognizes variables defined by a framework
+ * theme (e.g. Tailwind defaults) that source analysis cannot observe.
  */
 export function validateCssVariables(
   variables: readonly CssVariableRecord[],
-  registeredProperties: ReadonlySet<string>
+  registeredProperties: ReadonlySet<string>,
+  isFrameworkDefined?: (name: string) => boolean
 ): CssDiagnostic[] {
   const diagnostics: CssDiagnostic[] = [];
   const definitions = new Set<string>(registeredProperties);
@@ -86,6 +104,7 @@ export function validateCssVariables(
   for (const variable of variables) {
     if (variable.isDefinition || variable.hasFallback) continue;
     if (definitions.has(variable.name)) continue;
+    if (isFrameworkDefined?.(variable.name)) continue;
     const key = `${variable.name}|${variable.file}|${variable.line}`;
     if (reportedUndefined.has(key)) continue;
     reportedUndefined.add(key);

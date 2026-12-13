@@ -1,4 +1,4 @@
-import type { Report, ReportModule } from "../types/report";
+import type { Report } from "../types/report";
 
 const DATA_SCRIPT_ID = "tsray-data";
 
@@ -115,8 +115,4 @@ export async function fetchSymbolDetail(id: string, signal?: AbortSignal): Promi
     throw new Error("symbol endpoint returned an invalid payload");
   }
   return payload;
-}
-
-export function moduleById(report: Report, id: string): ReportModule | null {
-  return report.modules.find((module) => module.id === id) ?? null;
 }

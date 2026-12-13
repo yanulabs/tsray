@@ -96,28 +96,6 @@ export function Card({
   );
 }
 
-export function SectionTitle({
-  title,
-  hint,
-  action,
-}: {
-  title: string;
-  hint?: string;
-  action?: ReactNode;
-}): React.ReactElement {
-  return (
-    <div className="mb-2 flex items-end justify-between gap-3">
-      <div>
-        <h2 className="text-[13px] font-semibold uppercase tracking-[0.08em] text-zinc-500 dark:text-zinc-400">
-          {title}
-        </h2>
-        {hint ? <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-500">{hint}</p> : null}
-      </div>
-      {action}
-    </div>
-  );
-}
-
 export function ProgressBar({
   value,
   className = "",

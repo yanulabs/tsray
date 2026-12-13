@@ -14,7 +14,7 @@ import type {
   CssSkippedPreprocessor,
   CssVariableRecord,
 } from "../types.js";
-import { validateCssVariables } from "../variables.js";
+import { isTailwindDefaultThemeVar, validateCssVariables } from "../variables.js";
 import {
   IGNORED_LIGHTNING_WARNINGS,
   isTailwindStylesheet,
@@ -193,7 +193,13 @@ export class CssAnalysisBuilder {
 
   finish(): CssDiagnostic[] {
     this.state.diagnostics.push(
-      ...validateCssVariables(this.state.variables, this.state.registeredProperties)
+      ...validateCssVariables(
+        this.state.variables,
+        this.state.registeredProperties,
+        // Tailwind's default theme variables are defined by the framework
+        // stylesheet pulled in via `@import "tailwindcss"`, not in source.
+        this.tailwindFiles.length > 0 ? isTailwindDefaultThemeVar : undefined
+      )
     );
     const analyzed = new Set(this.files);
     for (let index = this.skippedFiles.length - 1; index >= 0; index--) {

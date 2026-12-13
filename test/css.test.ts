@@ -14,6 +14,8 @@ import { analyzeCss } from "../src/css/analyzer.js";
 import { resolveCascade, resolveCssImpact } from "../src/css/queries.js";
 import { CssAnalysisService } from "../src/css/service.js";
 import { specificityOfSelectorText } from "../src/css/selectors.js";
+import { isTailwindDefaultThemeVar, validateCssVariables } from "../src/css/variables.js";
+import type { CssVariableRecord } from "../src/css/types.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/css-app", import.meta.url));
 
@@ -263,6 +265,39 @@ describe("CSS analysis", () => {
     const second = analysis.rules.find((rule) => rule.selector === "#second");
     expect(first?.specificity).toEqual({ id: 0, class: 1, type: 0 });
     expect(second?.specificity).toEqual({ id: 1, class: 0, type: 0 });
+  });
+
+  it("treats Tailwind default-theme variables as defined only when tailwindcss is imported", () => {
+    const withTailwind = analyze(["extra/tailwind.css"]);
+    const undefinedWith = withTailwind.diagnostics.filter(
+      (item) => item.code === "UNDEFINED_CSS_VAR" && item.file === "extra/tailwind.css"
+    );
+    // Framework-defined palette/font variables are not flagged...
+    expect(undefinedWith.map((item) => item.symbol)).toEqual(["--brand-missing"]);
+
+    // The fixture project itself imports tailwind.css, so the negative case
+    // is covered at the validator level: without the framework predicate the
+    // same reference is reported, and custom properties still are either way.
+    const reference = (name: string): CssVariableRecord => ({
+      name,
+      ruleId: 1,
+      file: "x.css",
+      line: 1,
+      selector: "body",
+      value: `var(${name})`,
+      isDefinition: false,
+      hasFallback: false,
+      inVarDefinition: null,
+    });
+    expect(validateCssVariables([reference("--color-zinc-50")], new Set())).toHaveLength(1);
+    expect(
+      validateCssVariables([reference("--color-zinc-50")], new Set(), isTailwindDefaultThemeVar)
+    ).toEqual([]);
+    expect(
+      validateCssVariables([reference("--brand-missing")], new Set(), isTailwindDefaultThemeVar)
+    ).toHaveLength(1);
+    expect(isTailwindDefaultThemeVar("--font-sans")).toBe(true);
+    expect(isTailwindDefaultThemeVar("--color-brand")).toBe(false);
   });
 
   it("does not treat keyframe stops as selectors and resolves nesting", () => {
