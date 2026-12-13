@@ -8,6 +8,7 @@ import { WorkspaceDependencyIndex } from "../src/index/dependencies.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import { getDeadCode, getHotspots } from "../src/index/queries.js";
 import { stableStringify } from "../src/index/hasher.js";
+import { statFingerprint } from "../src/index/indexer/cache-hasher.js";
 import type { IndexSnapshot } from "../src/index/types.js";
 
 const cleanup: string[] = [];
@@ -355,5 +356,33 @@ helper@^2.0.0:
 `);
     const afterBerry = new WorkspaceDependencyIndex(berryRoot, [tsconfigBerry]).fingerprint(tsconfigBerry);
     expect(afterBerry).not.toBe(beforeBerry);
+  });
+});
+
+describe("statFingerprint", () => {
+  it("is stable for unchanged files and changes after a reinstall-style replacement", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-stat-fingerprint-"));
+    cleanup.push(root);
+    const lib = path.join(root, "node_modules", "typescript", "lib", "lib.es2023.d.ts");
+    write(root, "node_modules/typescript/lib/lib.es2023.d.ts", "// lib\n");
+
+    const before = statFingerprint([lib], root);
+    expect(statFingerprint([lib], root)).toEqual(before);
+    expect(before[0]).toContain("node_modules/typescript/lib/lib.es2023.d.ts:");
+
+    // Simulate reinstalling the same version at a new layout: new content/mtime.
+    fs.writeFileSync(lib, "// lib (reinstalled)\n");
+    expect(statFingerprint([lib], root)).not.toEqual(before);
+  });
+
+  it("reports missing files and relativizes paths under the root only", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-stat-fingerprint-missing-"));
+    cleanup.push(root);
+    const missing = path.join(root, "node_modules", "typescript", "lib", "lib.es2023.d.ts");
+    expect(statFingerprint([missing], root)).toEqual(["lib.es2023.d.ts:missing"]);
+
+    const inside = path.join(root, "lib.d.ts");
+    write(root, "lib.d.ts", "x\n");
+    expect(statFingerprint([inside], root)[0]).toMatch(/^lib\.d\.ts:/);
   });
 });

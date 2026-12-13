@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project cache input hashes now include a fingerprint of the installed TypeScript
+  environment (lib files and package metadata). Reinstalling dependencies — for example
+  switching between npm and pnpm layouts at identical versions — previously served stale
+  cached diagnostics from a broken install indefinitely, because sources, compiler options,
+  and resolved versions were unchanged.
+- Worker entry files (`worker.ts`, `*.worker.ts`) are treated as entrypoints for dead-code
+  analysis, so symbols used only from a `worker_threads`/web-worker entry are no longer
+  falsely reported dead.
+- Bare property accesses (getters and other non-call reads) now emit `references` edges, so
+  `get_references` resolves getter usages and dead-code analysis no longer flags live
+  getters as unused.
+
 ## 0.3.0 — 2026-12-13
 
 ### Added

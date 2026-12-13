@@ -1,5 +1,3 @@
-import os from "node:os";
-import path from "node:path";
 import { ConfigError } from "./types.js";
 
 export function validateServerName(name: string): void {
@@ -56,20 +54,4 @@ export function splitArgs(raw: string): string[] {
   if (quote) throw new ConfigError("unterminated quote in --args");
   if (started) args.push(current);
   return args;
-}
-
-function expandHome(value: string): string {
-  if (value === "~") return osHome();
-  if (value.startsWith("~/") || value.startsWith("~\\")) {
-    return path.join(osHome(), value.slice(2));
-  }
-  return value;
-}
-
-function osHome(): string {
-  return os.homedir();
-}
-
-export function resolveConfigPath(raw: string): string {
-  return path.resolve(expandHome(raw));
 }
