@@ -1,33 +1,23 @@
 import path from "node:path";
 import ts from "typescript";
-import {
-  computeDirectHashes,
-  normalizeNodeText,
-} from "../hasher.js";
-import type {
-  SymbolKind,
-  SymbolRecord,
-} from "../types.js";
+import { normalizeNodeText } from "../hasher.js";
 import type { resolveProject } from "../../util/paths.js";
 import {
-  canonicalizeTypeText,
   deriveModuleName,
   isEntrypointFile,
   toPosix,
 } from "../../util/paths.js";
 import {
-  computeComplexity,
   countLines,
-  extractDoc,
   getFileDirective,
   isDefaultExportNode,
   isExportedNode,
   isGeneratedSource,
   pascalCase,
-  truncate,
 } from "../../util/source.js";
 import { TEST_FILE_RE } from "../../util/glob.js";
 import { collectProjectDiagnostics } from "./project-diagnostics.js";
+import { SymbolRegistrar } from "./project-symbols.js";
 import { addImportAndWrapperEdges } from "./project-edges.js";
 import { addStructuralImplementationEdges } from "./project-structural.js";
 import {
@@ -36,8 +26,6 @@ import {
   classifyClass,
   classifyInitializer,
   collectBindingElements,
-  declarationKey,
-  isNodeWithBody,
   isPublicMember,
   isReactContextType,
   resolveSymbolTargetByIdentity,
@@ -48,8 +36,6 @@ import type {
   IndexAccumulator,
   ParsedProject,
 } from "./types.js";
-
-const MAX_RUNTIME_PREVIEW = 4000;
 
 export interface ProjectIndexContext {
   root: string;
@@ -137,109 +123,18 @@ export function indexProject(
     const projectFileSet = new Set(sourceFiles.map((sourceFile) => path.resolve(sourceFile.fileName)));
     collectProjectDiagnostics(context, project, program, sourceFiles, fullDiagnostics, warnings, prodErrors);
     const fileId = (relative: string): string => `file:${relative}`;
-    const overloadSignatures = new Map<string, string[]>();
-
-    const registerSymbol = (
-      sourceFile: ts.SourceFile,
-      node: ts.Node,
-      name: string,
-      kind: SymbolKind,
-      container: string | null,
-      exported: boolean,
-      defaultExport: boolean,
-      propsType: string | null,
-      signature: string,
-      members = 0,
-      parentId: string | null = null,
-      hashSignature = signature
-    ): string => {
-      const relative = relOf(sourceFile);
-      const id = container
-        ? `sym:${relative}:${container}#${name}`
-        : `sym:${relative}#${name}`;
-      const existing = symbols.get(id);
-      const hasBody = isNodeWithBody(node);
-
-      if (
-        !hasBody &&
-        (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node))
-      ) {
-        const list = overloadSignatures.get(id) ?? [];
-        const overloadSig = canonicalizeTypeText(signature, context.root);
-        if (!list.includes(overloadSig)) list.push(overloadSig);
-        overloadSignatures.set(id, list);
-      }
-
-      const combinedOverloads = overloadSignatures.get(id);
-      const effectiveSignature =
-        hasBody && combinedOverloads && combinedOverloads.length > 0
-          ? combinedOverloads.join(" | ")
-          : signature;
-      const effectiveHashSignature =
-        hasBody && combinedOverloads && combinedOverloads.length > 0
-          ? combinedOverloads.join(" | ")
-          : hashSignature;
-
-      const stableSignature = canonicalizeTypeText(effectiveSignature, context.root);
-      const stablePropsType = propsType === null ? null : canonicalizeTypeText(propsType, context.root);
-      const stableHashSignature = canonicalizeTypeText(effectiveHashSignature, context.root);
-      const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
-      const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
-      const directive = getFileDirective(sourceFile);
-      const normalized = normalizeNodeText(node, sourceFile);
-      const { sigHash, selfHash } = computeDirectHashes(stableHashSignature, normalized, directive);
-
-      if (existing && !hasBody && symbolBody.get(id) === true) {
-        declToId.set(node, id);
-        declarationIds.set(declarationKey(node, context.root), id);
-        if (exported) {
-          existing.exported = true;
-          if (files.get(relative)?.isEntrypoint) existing.isEntrypoint = true;
-        }
-        if (defaultExport) existing.defaultExport = true;
-        return id;
-      }
-
-      const record: SymbolRecord = {
-        id,
-        name,
-        kind,
-        module: deriveModuleName(relative),
-        file: relative,
-        line: start.line + 1,
-        endLine: end.line + 1,
-        loc: end.line - start.line + 1,
-        members,
-        parentId,
-        exported,
-        defaultExport,
-        isTest: isTestFile(sourceFile),
-        isGenerated: isGeneratedSource(sourceFile),
-        isEntrypoint:
-          isEntrypointFile(relative, context.config, context.packageEntrypoints) && exported,
-        directive,
-        complexity: ["component", "hook", "function", "method"].includes(kind)
-          ? computeComplexity(node)
-          : 1,
-        propsType: stablePropsType,
-        signature: stableSignature,
-        doc: extractDoc(node, sourceFile),
-        sigHash,
-        selfHash,
-        depHash: "",
-        contentHash: "",
-        eligible: !isTestFile(sourceFile) && !isGeneratedSource(sourceFile),
-        sourcePreview: truncate(
-          sourceFile.text.slice(node.getStart(sourceFile), node.getEnd()),
-          MAX_RUNTIME_PREVIEW
-        ),
-      };
-      symbols.set(id, record);
-      declToId.set(node, id);
-      declarationIds.set(declarationKey(node, context.root), id);
-      symbolBody.set(id, hasBody);
-      return id;
-    };
+    const registrar = new SymbolRegistrar({
+      root: context.root,
+      config: context.config,
+      packageEntrypoints: context.packageEntrypoints,
+      symbols,
+      files,
+      declarationIds,
+      symbolBody,
+      declToId,
+      relOf,
+      isTestFile,
+    });
 
     // Symbol extraction.
     for (const sourceFile of sourceFiles) {
@@ -256,7 +151,7 @@ export function indexProject(
             !statement.body && declSig
               ? checker.signatureToString(declSig)
               : classification.signature;
-          registerSymbol(
+          registrar.register(
             sourceFile,
             statement,
             name,
@@ -273,7 +168,7 @@ export function indexProject(
         if (ts.isClassDeclaration(statement)) {
           const name = statement.name?.text ?? pascalCase(path.basename(relative));
           const classInfo = classifyClass(checker, statement, sourceFile);
-          const classId = registerSymbol(
+          const classId = registrar.register(
             sourceFile,
             statement,
             name,
@@ -293,7 +188,7 @@ export function indexProject(
               const params = member.parameters
                 .map((parameter) => parameter.getText(sourceFile))
                 .join(", ");
-              registerSymbol(
+              registrar.register(
                 sourceFile,
                 member,
                 "constructor",
@@ -314,7 +209,7 @@ export function indexProject(
                 ? checker.signatureToString(sigFromNode)
                 : checker.typeToString(checker.getTypeAtLocation(member));
               seenMemberNames.add(member.name.text);
-              registerSymbol(
+              registrar.register(
                 sourceFile,
                 member,
                 member.name.text,
@@ -339,7 +234,7 @@ export function indexProject(
               if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
                 const signature = checker.typeToString(checker.getTypeAtLocation(member));
                 seenMemberNames.add(member.name.text);
-                registerSymbol(
+                registrar.register(
                   sourceFile,
                   member,
                   member.name.text,
@@ -370,7 +265,7 @@ export function indexProject(
               const signature = sigFromNode
                 ? checker.signatureToString(sigFromNode)
                 : checker.typeToString(checker.getTypeAtLocation(member));
-              registerSymbol(
+              registrar.register(
                 sourceFile,
                 member,
                 memberName,
@@ -389,7 +284,7 @@ export function indexProject(
         }
 
         if (ts.isInterfaceDeclaration(statement)) {
-          registerSymbol(
+          registrar.register(
             sourceFile,
             statement,
             statement.name.text,
@@ -407,7 +302,7 @@ export function indexProject(
         }
 
         if (ts.isTypeAliasDeclaration(statement)) {
-          registerSymbol(
+          registrar.register(
             sourceFile,
             statement,
             statement.name.text,
@@ -425,7 +320,7 @@ export function indexProject(
         }
 
         if (ts.isEnumDeclaration(statement)) {
-          registerSymbol(
+          registrar.register(
             sourceFile,
             statement,
             statement.name.text,
@@ -453,7 +348,7 @@ export function indexProject(
                 const bindingName = element.name.text;
                 const bindingType = checker.getTypeAtLocation(element);
                 if (isReactContextType(checker, bindingType)) {
-                  registerSymbol(
+                  registrar.register(
                     sourceFile,
                     element,
                     bindingName,
@@ -468,7 +363,7 @@ export function indexProject(
                 }
                 if (bindingType.getCallSignatures().length > 0) {
                   const callable = classifyCallable(checker, element, bindingName, false, sourceFile);
-                  registerSymbol(
+                  registrar.register(
                     sourceFile,
                     element,
                     bindingName,
@@ -481,7 +376,7 @@ export function indexProject(
                   );
                   continue;
                 }
-                registerSymbol(
+                registrar.register(
                   sourceFile,
                   element,
                   bindingName,
@@ -501,7 +396,7 @@ export function indexProject(
             const declaredType = checker.getTypeAtLocation(declaration);
 
             if (hoc.kind === "context" || isReactContextType(checker, declaredType)) {
-              registerSymbol(
+              registrar.register(
                 sourceFile,
                 declaration,
                 name,
@@ -525,7 +420,7 @@ export function indexProject(
             ) {
               const isHoc = hoc.kind !== "expression";
               const callable = classifyCallable(checker, declaration, name, isHoc, sourceFile);
-              const id = registerSymbol(
+              const id = registrar.register(
                 sourceFile,
                 declaration,
                 name,
@@ -545,7 +440,7 @@ export function indexProject(
             if (declaredType.getCallSignatures().length > 0) {
               const callable = classifyCallable(checker, declaration, name, false, sourceFile);
               if (callable.kind === "component" || callable.kind === "hook") {
-                registerSymbol(
+                registrar.register(
                   sourceFile,
                   declaration,
                   name,
@@ -561,7 +456,7 @@ export function indexProject(
             }
 
             if (fileExported(declaration)) {
-              registerSymbol(
+              registrar.register(
                 sourceFile,
                 declaration,
                 name,
@@ -609,7 +504,7 @@ export function indexProject(
               hoc.kind === "memo" || hoc.kind === "forwardRef" || hoc.kind === "lazy",
               sourceFile
             );
-            const id = registerSymbol(
+            const id = registrar.register(
               sourceFile,
               expression,
               name,

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Internal refactor: `indexProject` diagnostics collection and symbol registration extracted
+  into `project-diagnostics.ts` and `project-symbols.ts` (behavior-preserving; identical
+  graph digests before/after).
+
 ### Fixed
 
 - Project cache input hashes now include a fingerprint of the installed TypeScript
