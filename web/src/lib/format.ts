@@ -114,11 +114,3 @@ export function riskClasses(score: number): string {
   if (score >= 6) return "text-amber-600 dark:text-amber-400";
   return "text-zinc-500 dark:text-zinc-400";
 }
-
-export function summaryIntent(summary: { intent?: string } | null): string | null {
-  return summary?.intent?.trim() || null;
-}
-
-export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
-  return `${formatNumber(count)} ${count === 1 ? singular : plural}`;
-}

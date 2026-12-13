@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+body {
+  background: var(--color-zinc-50);
+  color: var(--color-indigo-500);
+  font-family: var(--font-sans);
+  border-color: var(--brand-missing);
+}

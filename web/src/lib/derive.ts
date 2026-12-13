@@ -4,7 +4,6 @@ import type {
   ReportEdge,
   ReportModule,
   ReportSymbol,
-  SyncState,
 } from "../types/report";
 
 export interface ReportIndex {
@@ -154,40 +153,11 @@ export function relatedSymbols(
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
 }
 
-export function edgesForSymbols(index: ReportIndex, id: string): ReportEdge[] {
-  return [...(index.edgesByTo.get(id) ?? []), ...(index.edgesByFrom.get(id) ?? [])];
-}
-
-export function syncRank(state: SyncState): number {
-  switch (state) {
-    case "synced":
-      return 0;
-    case "soft_stale":
-      return 1;
-    case "hard_stale":
-      return 2;
-    case "missing":
-      return 3;
-    default:
-      return 4;
-  }
-}
-
 export function topModuleSymbols(index: ReportIndex, module: string, limit = 12): ReportSymbol[] {
   return (index.symbolsByModule.get(module) ?? [])
     .filter((symbol) => !symbol.is_test)
     .sort((a, b) => b.fan_in + b.complexity - (a.fan_in + a.complexity) || a.name.localeCompare(b.name))
     .slice(0, limit);
-}
-
-export function isReactEdge(kind: string): boolean {
-  return (
-    kind === "renders" ||
-    kind === "uses_hook" ||
-    kind === "provides_context" ||
-    kind === "consumes_context" ||
-    kind === "wraps"
-  );
 }
 
 export function edgeTone(kind: string): string {

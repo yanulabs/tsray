@@ -81,17 +81,6 @@ export function CheckIcon(props: IconProps): React.ReactElement {
   );
 }
 
-export function NetworkIcon(props: IconProps): React.ReactElement {
-  return (
-    <Icon {...props}>
-      <rect x="3" y="3" width="6" height="6" rx="1.5" />
-      <rect x="15" y="3" width="6" height="6" rx="1.5" />
-      <rect x="9" y="15" width="6" height="6" rx="1.5" />
-      <path d="M9 6h6M6 9v3h12V9M12 12v3" />
-    </Icon>
-  );
-}
-
 export function FlameIcon(props: IconProps): React.ReactElement {
   return (
     <Icon {...props}>
@@ -107,16 +96,6 @@ export function GridIcon(props: IconProps): React.ReactElement {
       <rect x="14" y="3" width="7" height="7" rx="1.5" />
       <rect x="3" y="14" width="7" height="7" rx="1.5" />
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
-    </Icon>
-  );
-}
-
-export function LayersIcon(props: IconProps): React.ReactElement {
-  return (
-    <Icon {...props}>
-      <path d="m12 3 9 5-9 5-9-5 9-5Z" />
-      <path d="m3 13 9 5 9-5" />
-      <path d="m3 18 9 5 9-5" />
     </Icon>
   );
 }
@@ -200,15 +179,6 @@ export function ChevronDownIcon(props: IconProps): React.ReactElement {
   return (
     <Icon {...props}>
       <path d="m6 9 6 6 6-6" />
-    </Icon>
-  );
-}
-
-export function PanelIcon(props: IconProps): React.ReactElement {
-  return (
-    <Icon {...props}>
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M15 4v16" />
     </Icon>
   );
 }
