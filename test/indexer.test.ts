@@ -299,6 +299,44 @@ export function run(): string {
     expect(dead).not.toContain("isTruncated");
   });
 
+  it("does not emit property-access references to the containing type for unindexed fields", () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-pa-precision-"));
+    cleanup.push(temporary);
+    fs.mkdirSync(path.join(temporary, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(temporary, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/opts.ts"),
+      `export interface Opts {
+  readonly label: string;
+}
+export function labelOf(
+  opts: Opts
+): string {
+  return opts.label;
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/index.ts"),
+      `export { labelOf } from "./opts";
+`
+    );
+
+    const snapshot = new TsReactIndexer(temporary, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    const opts = [...snapshot.symbols.values()].find((candidate) => candidate.name === "Opts")!;
+    const labelOf = [...snapshot.symbols.values()].find((candidate) => candidate.name === "labelOf")!;
+    const edges = snapshot.edges.filter(
+      (edge) => edge.fromId === labelOf.id && edge.toId === opts.id && edge.kind === "references"
+    );
+    // Only the type annotation (`opts: Opts`) is a genuine reference; the
+    // `opts.label` read must not add a second edge to the containing type.
+    expect(edges).toHaveLength(1);
+  });
+
   it("does not emit React context or render edges for non-React .use() or .createElement()", () => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-react-edges-"));
     cleanup.push(temporary);

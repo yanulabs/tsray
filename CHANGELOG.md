@@ -15,6 +15,8 @@
 - Bare property accesses (getters and other non-call reads) now emit `references` edges, so
   `get_references` resolves getter usages and dead-code analysis no longer flags live
   getters as unused.
+- Property-access reference edges only target indexed members or values; reads of
+  unindexed fields no longer pollute the containing class/interface's reference list.
 - Unified the project-cache version behind a single `PROJECT_CACHE_VERSION` constant
   (stored entries, readers, and the input-hash domain all use it); the hash domain and the
   stored format previously carried different numbers.

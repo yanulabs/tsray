@@ -405,7 +405,24 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
             ts.isTaggedTemplateExpression(parent);
           if (!handledElsewhere) {
             const target = resolveDeclarationTarget(checker, node, declToId);
-            if (target) {
+            const targetSymbol = target ? symbols.get(target) : undefined;
+            const parentSymbol =
+              targetSymbol?.parentId ? symbols.get(targetSymbol.parentId) : undefined;
+            // Only emit when the access resolves to an indexed member or a
+            // value. Accesses to unindexed fields/members resolve to the
+            // containing class/interface, which would pollute that type's
+            // references with every property read.
+            const isIndexedMember =
+              parentSymbol !== undefined &&
+              (parentSymbol.kind === "class" ||
+                parentSymbol.kind === "interface" ||
+                parentSymbol.kind === "component");
+            const isValueTarget =
+              targetSymbol !== undefined &&
+              (targetSymbol.kind === "variable" ||
+                targetSymbol.kind === "function" ||
+                targetSymbol.kind === "method");
+            if (target && (isIndexedMember || isValueTarget)) {
               addEdge(currentId, target, "references", relative, line);
               skipReferenceNodes.add(node.name);
             }
