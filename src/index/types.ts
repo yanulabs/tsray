@@ -220,15 +220,6 @@ export interface IndexSnapshot {
   graphDigest?: string;
 }
 
-export interface CachedSummary {
-  contentHash: string;
-  promptVersion: string;
-  symbolId: string;
-  summary: Record<string, unknown>;
-  updatedAt: number;
-  lastAccessedAt: number;
-}
-
 export interface HotspotRecord {
   id: string;
   name: string;

@@ -79,7 +79,6 @@ export class TsReactIndexer {
   >();
   private readonly dirtyFiles = new Set<string>();
   private readonly diagnosticsCache = new Map<string, DiagnosticCacheEntry>();
-  private lastHealthySnapshot: IndexSnapshot | null = null;
   private lastSnapshot: IndexSnapshot | null = null;
   private revision = 0;
   private packageEntrypoints: string[] = [];
@@ -257,10 +256,6 @@ export class TsReactIndexer {
     };
   }
 
-  getLastHealthySnapshot(): IndexSnapshot | null {
-    return this.lastHealthySnapshot;
-  }
-
   getLastSnapshot(): IndexSnapshot | null {
     return this.lastSnapshot;
   }
@@ -433,7 +428,6 @@ export class TsReactIndexer {
     };
 
     this.lastSnapshot = snapshot;
-    if (prodErrors.length === 0) this.lastHealthySnapshot = snapshot;
     return snapshot;
   }
 

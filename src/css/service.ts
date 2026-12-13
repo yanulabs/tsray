@@ -46,8 +46,4 @@ export class CssAnalysisService {
     this.cached = { key, analysis };
     return analysis;
   }
-
-  clear(): void {
-    this.cached = null;
-  }
 }
