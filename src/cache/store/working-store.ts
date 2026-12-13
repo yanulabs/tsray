@@ -10,6 +10,7 @@ import type {
   ProjectCacheEntry,
   ProjectCacheProvider,
 } from "../../index/types.js";
+import { PROJECT_CACHE_VERSION } from "../../index/types.js";
 
 export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvider {
   constructor(private readonly workingDb: DatabaseSync) {
@@ -32,7 +33,7 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
       try {
         const entry = JSON.parse(row.payload_json) as ProjectCacheEntry;
         if (
-          entry.cacheVersion !== 5 ||
+          entry.cacheVersion !== PROJECT_CACHE_VERSION ||
           entry.projectPath !== row.project_path ||
           entry.inputHash !== row.input_hash ||
           entry.projectSigHash !== row.project_sig_hash ||

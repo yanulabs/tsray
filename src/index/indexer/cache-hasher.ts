@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import ts from "typescript";
 import { sha256, stableStringify } from "../hasher.js";
+import { PROJECT_CACHE_VERSION } from "../types.js";
 import { toPosix } from "../../util/paths.js";
 import type {
   EdgeRecord,
@@ -56,7 +57,7 @@ export class ProjectCacheHasher {
     sourceHashes: Map<string, Array<[string, string]>>
   ): string {
     return sha256(stableStringify({
-      cacheVersion: 6,
+      cacheVersion: PROJECT_CACHE_VERSION,
       projectPath: this.projectCacheKey(project.path),
       files: sourceHashes.get(project.path) ?? [],
       compilerOptions: this.normalizeCacheValue(project.options),
@@ -150,7 +151,7 @@ export class ProjectCacheHasher {
     if (result.symbols instanceof Map) {
       const accumulator = result as IndexAccumulator;
       return {
-        cacheVersion: 5,
+        cacheVersion: PROJECT_CACHE_VERSION,
         projectPath: this.projectCacheKey(projectPath),
         inputHash,
         projectSigHash: this.computeProjectSigHash(accumulator.symbols.values()),
@@ -167,7 +168,7 @@ export class ProjectCacheHasher {
     const serialized = result as SerializedProjectIndex;
     const symbols = new Map(serialized.symbols);
     return {
-      cacheVersion: 5,
+      cacheVersion: PROJECT_CACHE_VERSION,
       projectPath: this.projectCacheKey(projectPath),
       inputHash,
       projectSigHash: this.computeProjectSigHash(symbols.values()),

@@ -15,6 +15,9 @@
 - Bare property accesses (getters and other non-call reads) now emit `references` edges, so
   `get_references` resolves getter usages and dead-code analysis no longer flags live
   getters as unused.
+- Unified the project-cache version behind a single `PROJECT_CACHE_VERSION` constant
+  (stored entries, readers, and the input-hash domain all use it); the hash domain and the
+  stored format previously carried different numbers.
 - Removed unreferenced internal exports found by tsray's own dead-code audit
   (`mergeProject`, `getTestReachable`, `getCycleMembers`, `CachedSummary`,
   `SOURCE_FILE_RE`, `TsReactIndexer.getLastHealthySnapshot`, and

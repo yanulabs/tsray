@@ -132,8 +132,11 @@ export interface ProjectIndexMetrics {
   diagnostics_cached: number;
 }
 
+/** Stored project-cache format version; also used as the input-hash domain version. */
+export const PROJECT_CACHE_VERSION = 6;
+
 export interface ProjectCacheEntry {
-  cacheVersion: 5;
+  cacheVersion: typeof PROJECT_CACHE_VERSION;
   projectPath: string;
   inputHash: string;
   projectSigHash: string;
