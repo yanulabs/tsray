@@ -393,6 +393,25 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
           }
         }
 
+        if (ts.isPropertyAccessExpression(node)) {
+          // Bare property reads (getters, fields, methods used as values) get
+          // a references edge; callees are covered by the calls edge above and
+          // JSX/tag positions by their dedicated handling.
+          const parent = node.parent;
+          const handledElsewhere =
+            (ts.isCallExpression(parent) && parent.expression === node) ||
+            ts.isJsxOpeningElement(parent) ||
+            ts.isJsxSelfClosingElement(parent) ||
+            ts.isTaggedTemplateExpression(parent);
+          if (!handledElsewhere) {
+            const target = resolveDeclarationTarget(checker, node, declToId);
+            if (target) {
+              addEdge(currentId, target, "references", relative, line);
+              skipReferenceNodes.add(node.name);
+            }
+          }
+        }
+
         if (ts.isIdentifier(node) && !skipReferenceNodes.has(node) && isReferenceIdentifier(node)) {
           const target = resolveDeclarationTarget(checker, node, declToId);
           if (target) addEdge(currentId, target, "references", relative, line);

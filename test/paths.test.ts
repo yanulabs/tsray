@@ -40,6 +40,11 @@ describe("project metadata", () => {
     expect(patterns.some((pattern) => pattern.startsWith("src/index."))).toBe(true);
     expect(patterns.some((pattern) => pattern.startsWith("src/cli."))).toBe(true);
     expect(isEntrypointFile("src/index.ts", loadConfig(root), patterns)).toBe(true);
+    // Worker_threads/web-worker entry files are execution roots even though
+    // they are spawned by path string rather than imported.
+    expect(isEntrypointFile("src/index/worker.ts", loadConfig(root), patterns)).toBe(true);
+    expect(isEntrypointFile("src/features/search/search.worker.ts", loadConfig(root), patterns)).toBe(true);
+    expect(isEntrypointFile("src/features/search/service.ts", loadConfig(root), patterns)).toBe(false);
   });
 
   it("resolves a workspace root without a root tsconfig", () => {

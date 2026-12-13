@@ -110,6 +110,8 @@ export const DEFAULT_ENTRYPOINTS = [
   "**/vitest.config.{ts,js,mjs}",
   "**/playwright.config.{ts,js,mjs}",
   "scripts/**/*.{ts,mts,cts,js,mjs,cjs}",
+  "**/worker.{ts,tsx,js,mjs,cjs}",
+  "**/*.worker.{ts,tsx,js,mjs,cjs}",
   "src/**/__root.{ts,tsx,js,jsx}",
 ] as const;
 

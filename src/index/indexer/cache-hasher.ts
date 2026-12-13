@@ -23,6 +23,25 @@ type SourceHashCache = Map<
   { size: number; mtimeMs: number; ctimeMs: number; hash: string }
 >;
 
+/**
+ * Stat-based fingerprint (size + mtime + ctime) of installed files.
+ * Paths under `root` are relativized; outside files contribute only their
+ * basename so hashes stay stable across checkout locations.
+ */
+export function statFingerprint(files: string[], root: string): string[] {
+  return files.map((file) => {
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(file);
+    } catch {
+      return `${path.basename(file)}:missing`;
+    }
+    const relative = path.relative(root, file);
+    const key = relative && !relative.startsWith("..") ? toPosix(relative) : path.basename(file);
+    return `${key}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  });
+}
+
 export class ProjectCacheHasher {
   constructor(
     private readonly root: string,
@@ -37,11 +56,12 @@ export class ProjectCacheHasher {
     sourceHashes: Map<string, Array<[string, string]>>
   ): string {
     return sha256(stableStringify({
-      cacheVersion: 5,
+      cacheVersion: 6,
       projectPath: this.projectCacheKey(project.path),
       files: sourceHashes.get(project.path) ?? [],
       compilerOptions: this.normalizeCacheValue(project.options),
       typescriptVersion: ts.version,
+      typescriptEnvironment: this.typescriptEnvironment(project.options),
       dependencyFingerprint: dependencies.fingerprint(project.path),
       projectRevision: dependencies.projectRevision(project.path),
       upstream: upstream.map((path) => [
@@ -74,6 +94,24 @@ export class ProjectCacheHasher {
 
   projectCacheKey(projectPath: string): string {
     return this.cacheFilePath(projectPath);
+  }
+
+  /**
+   * Fingerprint of the installed TypeScript environment the program was
+   * built against. Reinstalling dependencies (e.g. switching between npm
+   * and pnpm layouts at identical versions) replaces these files; without
+   * this, cached diagnostics from a broken install keep being served
+   * because sources, options, and resolved versions are unchanged.
+   */
+  private typescriptEnvironment(options: ts.CompilerOptions): string[] {
+    const defaultLib = ts.getDefaultLibFilePath(options);
+    const libDir = path.dirname(defaultLib);
+    const files = new Set([defaultLib]);
+    for (const lib of options.lib ?? []) {
+      files.add(path.join(libDir, `lib.${lib.toLowerCase()}.d.ts`));
+    }
+    files.add(path.join(libDir, "..", "package.json"));
+    return statFingerprint([...files], this.root);
   }
 
   normalizeCacheValue(value: unknown): unknown {

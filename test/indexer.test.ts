@@ -247,6 +247,58 @@ export function run(): string[] {
     expect(deadExported).toContain("unusedMethod");
   });
 
+  it("emits references edges for getter property accesses", () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-getter-edges-"));
+    cleanup.push(temporary);
+    fs.mkdirSync(path.join(temporary, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(temporary, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/capture.ts"),
+      `export class Capture {
+  private total = 0;
+  append(text: string): void {
+    this.total += text.length;
+  }
+  get chars(): number {
+    return this.total;
+  }
+  get isTruncated(): boolean {
+    return this.total > 100;
+  }
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/index.ts"),
+      `import { Capture } from "./capture";
+export function run(): string {
+  const capture = new Capture();
+  capture.append("hello");
+  return \`\${capture.chars}:\${capture.isTruncated}\`;
+}
+`
+    );
+
+    const snapshot = new TsReactIndexer(temporary, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    const byName = (name: string) =>
+      [...snapshot.symbols.values()].find((candidate) => candidate.name === name && candidate.file.endsWith("capture.ts"))!;
+    const run = [...snapshot.symbols.values()].find((candidate) => candidate.name === "run")!;
+    for (const name of ["chars", "isTruncated"]) {
+      expect(
+        snapshot.edges.some(
+          (edge) => edge.fromId === run.id && edge.toId === byName(name).id && edge.kind === "references"
+        )
+      ).toBe(true);
+    }
+    const dead = getDeadCode(snapshot, false).map((s) => s.name);
+    expect(dead).not.toContain("chars");
+    expect(dead).not.toContain("isTruncated");
+  });
+
   it("does not emit React context or render edges for non-React .use() or .createElement()", () => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-react-edges-"));
     cleanup.push(temporary);
