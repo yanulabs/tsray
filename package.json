@@ -1,6 +1,6 @@
 {
   "name": "@yanulabs/tsray",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Semantic TypeScript/React indexer, MCP server, and offline architecture reporter",
   "license": "MIT",
   "author": "Yanulabs",
