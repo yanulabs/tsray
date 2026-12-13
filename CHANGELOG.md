@@ -2,18 +2,51 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-13
+
+### Added
+
+- Semantic graph and symbol indexing improvements: reaching any symbol in a module keeps its
+  file node reachable for dead-code analysis, interface/base-class members, constructors, and
+  React class lifecycle methods stay alive, React `use`/`useContext`/`createElement` edges are
+  verified against the real React origin, and class constructors, arrow-function properties,
+  accessors, overload signatures, destructured exports, and factory-created components are
+  indexed.
+- Scoped `run_tests`, `run_lint`, and `run_typecheck` runners with validated `files` and
+  `package` options and package-manager-aware commands.
+- Sibling test tsconfig discovery (`tsconfig.test.json` and friends) in single-project mode,
+  configurable via `tsray.json` `includeTestConfigs`, plus explicit extra projects via
+  `tsray.json` `projects`.
+- CSS file scoping for `css_impact` and `css_cascade`, and `wait_until`, `wait_for_selector`,
+  and `timeout_ms` options for `css_runtime_check`.
+
 ### Changed
 
 - Release workflow now stages npm packages for maintainer 2FA approval instead of publishing
   directly from CI with a bypass token, uses Node.js 24 for staged-publishing support, and
   supports manual dispatch for an existing tag.
+- MCP JSON budgets truncate cleanly under dotted/bracketed keys, payloads use consistent
+  snake_case fields, diagnostics keep full file/line/code prefixes, and generated files are
+  excluded from production LOC.
+- Watch rebuilds coalesce concurrent edits and reload project configuration when files change.
 
 ### Fixed
 
+- Parallel worker script path resolution and workspace dependency fingerprinting (including
+  Yarn Classic lockfiles and unindexed `link:`/`workspace:` dependencies).
+- Watch-mode path ignoring for repositories nested under `build`/`dist`-named ancestors, and
+  MCP stdio servers now shut down cleanly when the client disconnects.
+- `tsray diff --fail-on` rejects unknown gate names with exit code 2 instead of silently
+  ignoring typos and passing.
+- CSS diagnostics: `MISSING_CSS_MODULE_CLASS` is reported for modules defining zero local
+  classes, and inert-declaration checks recognize multi-column layout and replaced inline
+  elements.
 - Antigravity MCP installation no longer appends `${workspaceFolder}` to the server arguments;
   Antigravity does not expand the variable, so the server received it as a literal path.
   Project-scope Antigravity installs now pin the entry's `cwd` to the project root instead,
   since Antigravity spawns stdio servers at `/`.
+- Security dependency updates: `cross-spawn` 7.1.2 and `minimatch` 11.0.12 (npm audit clean),
+  web dependencies (vite 8.4.1), and `actions/setup-node` 7.2.0.
 
 ## 0.2.1 — 2026-11-26
 
