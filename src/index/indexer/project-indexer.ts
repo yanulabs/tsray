@@ -123,7 +123,7 @@ export function indexProject(
         path: relative,
         module: moduleName,
         loc,
-        prodLoc: isTest ? 0 : loc,
+        prodLoc: isTest || generated ? 0 : loc,
         testLoc: isTest ? loc : 0,
         generated,
         isTest,

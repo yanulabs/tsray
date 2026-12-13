@@ -8,7 +8,7 @@ import {
 } from "../runner.js";
 import type { CommandResult } from "../runner.js";
 import { truncateLog } from "../response.js";
-import { numberArg } from "../shared/args.js";
+import { numberArg, stringArg, stringArrayArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { errorResult, jsonResult } from "../shared/results.js";
 import { maxCharsOptional, outputChars } from "../shared/schema.js";
@@ -49,15 +49,36 @@ export function registerCommandTools(context: ToolContext): void {
 
   register(
     "run_tests",
-    "Run the project's configured test runner with bounded stdout/stderr.",
+    "Run the project's configured test runner with bounded stdout/stderr. Optionally target specific test files or a workspace package.",
     {
+      files: z
+        .array(z.string().min(1))
+        .max(50)
+        .optional()
+        .describe("Optional repo-relative test file paths to run."),
+      package: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional workspace package filter."),
       timeout_seconds: z.number().int().min(10).max(1800).default(900),
       output_chars: outputChars,
       max_chars: maxCharsOptional,
     },
     async (args) => {
       const snapshot = await controller.getSnapshot();
-      const runner = detectTestRunner(snapshot.root, controller.indexer.config);
+      let runner;
+      try {
+        runner = detectTestRunner(snapshot.root, controller.indexer.config, {
+          files: stringArrayArg(args, "files"),
+          pkg: stringArg(args, "package"),
+        });
+      } catch (error) {
+        return errorResult({
+          error: "invalid_runner_scope",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       if (!runner.available || !runner.command) {
         return errorResult({
           error: "test_runner_not_found",
@@ -86,13 +107,28 @@ export function registerCommandTools(context: ToolContext): void {
     "run_typecheck",
     "Run the project's type checker (tsc --noEmit by default) with bounded stdout/stderr.",
     {
+      package: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional workspace package filter."),
       timeout_seconds: z.number().int().min(10).max(1800).default(900),
       output_chars: outputChars,
       max_chars: maxCharsOptional,
     },
     async (args) => {
       const snapshot = await controller.getSnapshot();
-      const runner = detectTypecheckRunner(snapshot.root, controller.indexer.config);
+      let runner;
+      try {
+        runner = detectTypecheckRunner(snapshot.root, controller.indexer.config, {
+          pkg: stringArg(args, "package"),
+        });
+      } catch (error) {
+        return errorResult({
+          error: "invalid_runner_scope",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       if (!runner.available || !runner.command) {
         return errorResult({
           error: "typecheck_runner_not_found",
@@ -119,15 +155,36 @@ export function registerCommandTools(context: ToolContext): void {
 
   register(
     "run_lint",
-    "Run the project's configured linter with bounded stdout/stderr.",
+    "Run the project's configured linter with bounded stdout/stderr. Optionally target specific files or a workspace package.",
     {
+      files: z
+        .array(z.string().min(1))
+        .max(50)
+        .optional()
+        .describe("Optional repo-relative file paths to lint."),
+      package: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional workspace package filter."),
       timeout_seconds: z.number().int().min(10).max(1800).default(600),
       output_chars: outputChars,
       max_chars: maxCharsOptional,
     },
     async (args) => {
       const snapshot = await controller.getSnapshot();
-      const runner = detectLintRunner(snapshot.root, controller.indexer.config);
+      let runner;
+      try {
+        runner = detectLintRunner(snapshot.root, controller.indexer.config, {
+          files: stringArrayArg(args, "files"),
+          pkg: stringArg(args, "package"),
+        });
+      } catch (error) {
+        return errorResult({
+          error: "invalid_runner_scope",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
       if (!runner.available || !runner.command) {
         return errorResult({
           error: "lint_runner_not_found",
