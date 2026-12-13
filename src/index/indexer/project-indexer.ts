@@ -5,7 +5,6 @@ import {
   normalizeNodeText,
 } from "../hasher.js";
 import type {
-  DiagnosticWarning,
   SymbolKind,
   SymbolRecord,
 } from "../types.js";
@@ -28,6 +27,7 @@ import {
   truncate,
 } from "../../util/source.js";
 import { TEST_FILE_RE } from "../../util/glob.js";
+import { collectProjectDiagnostics } from "./project-diagnostics.js";
 import { addImportAndWrapperEdges } from "./project-edges.js";
 import { addStructuralImplementationEdges } from "./project-structural.js";
 import {
@@ -135,71 +135,7 @@ export function indexProject(
     }
 
     const projectFileSet = new Set(sourceFiles.map((sourceFile) => path.resolve(sourceFile.fileName)));
-    const diagnosticsByFile = new Map<string, DiagnosticWarning[]>();
-    const toWarning = (diagnostic: ts.Diagnostic, sourceFile: ts.SourceFile): DiagnosticWarning => {
-      const relative = relOf(sourceFile);
-      return {
-        file: relative,
-        line: sourceFile.getLineAndCharacterOfPosition(diagnostic.start ?? 0).line + 1,
-        code: diagnostic.code,
-        message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-        isTest: TEST_FILE_RE.test(relative),
-      };
-    };
-    const recordFileDiagnostics = (sourceFile: ts.SourceFile, diagnostics: readonly ts.Diagnostic[]): void => {
-      const absolute = path.resolve(sourceFile.fileName);
-      const list = diagnosticsByFile.get(absolute) ?? [];
-      for (const diagnostic of diagnostics) {
-        if (diagnostic.category !== ts.DiagnosticCategory.Error) continue;
-        if (project.references.length > 0 && [6305, 6307, 6310].includes(diagnostic.code)) continue;
-        list.push(toWarning(diagnostic, sourceFile));
-      }
-      diagnosticsByFile.set(absolute, list);
-    };
-
-    for (const sourceFile of sourceFiles) {
-      const absolute = path.resolve(sourceFile.fileName);
-      const version = String(context.fileVersions.get(absolute) ?? 0);
-      const cached = context.diagnosticsCache.get(absolute);
-      if (!fullDiagnostics && cached?.version === version) {
-        diagnosticsByFile.set(absolute, cached.diagnostics);
-        continue;
-      }
-      const syntactic = program.getSyntacticDiagnostics(sourceFile);
-      const semantic = program.getSemanticDiagnostics(sourceFile);
-      recordFileDiagnostics(sourceFile, [...syntactic, ...semantic]);
-      context.diagnosticsCache.set(absolute, {
-        version,
-        diagnostics: diagnosticsByFile.get(absolute) ?? [],
-      });
-    }
-
-    for (const diagnostic of [...program.getOptionsDiagnostics(), ...program.getGlobalDiagnostics()]) {
-      if (diagnostic.category !== ts.DiagnosticCategory.Error) continue;
-      // Project-reference build diagnostics are irrelevant to a language-service
-      // index that never emits or requires prebuilt declaration outputs.
-      if (project.references.length > 0 && [6305, 6310].includes(diagnostic.code)) continue;
-      const file = diagnostic.file
-        ? toPosix(path.relative(context.root, diagnostic.file.fileName))
-        : toPosix(path.relative(context.root, project.path));
-      prodErrors.push({
-        file,
-        line: diagnostic.file && diagnostic.start !== undefined
-          ? diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1
-          : 1,
-        code: diagnostic.code,
-        message: ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-        isTest: false,
-      });
-    }
-
-    for (const sourceFile of sourceFiles) {
-      const entries = diagnosticsByFile.get(path.resolve(sourceFile.fileName)) ?? [];
-      for (const entry of entries) {
-        if (entry.isTest) warnings.push(entry);
-        else prodErrors.push(entry);
-      }
-    }
+    collectProjectDiagnostics(context, project, program, sourceFiles, fullDiagnostics, warnings, prodErrors);
     const fileId = (relative: string): string => `file:${relative}`;
     const overloadSignatures = new Map<string, string[]>();
 
