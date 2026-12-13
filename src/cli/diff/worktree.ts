@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_EXCLUDES, matchesAny } from "../../util/glob.js";
 import { toPosix } from "../../util/paths.js";
 import { GitDiffError } from "./errors.js";
 import { git } from "./git.js";
@@ -107,15 +108,24 @@ function linkWorkspaceNodeModules(mainRoot: string, worktreeRoot: string): void 
   }
 }
 
-export function assertTrackedConfigsDiscovered(worktreeRoot: string, baseTarget: string, tsconfigPaths: string[]): void {
+export function assertTrackedConfigsDiscovered(
+  worktreeRoot: string,
+  baseTarget: string,
+  tsconfigPaths: string[],
+  options: { workspace?: boolean; exclude?: readonly string[] } = {}
+): void {
+  if (!options.workspace) return;
   const discovered = new Set(tsconfigPaths);
+  const exclusions = [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])];
   const missing: string[] = [];
   for (const file of git(worktreeRoot, ["ls-files"]).split("\n")) {
     if (!file || !path.basename(file).startsWith("tsconfig") || !file.endsWith(".json")) continue;
     const absolute = path.join(worktreeRoot, file);
     const relative = path.relative(baseTarget, absolute);
     if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
-    if (!discovered.has(toPosix(relative))) missing.push(toPosix(relative));
+    const posix = toPosix(relative);
+    if (matchesAny(exclusions, posix)) continue;
+    if (!discovered.has(posix)) missing.push(posix);
   }
   if (missing.length > 0) {
     throw new GitDiffError(`base worktree discovery missed tracked tsconfigs: ${missing.slice(0, 5).join(", ")}`);

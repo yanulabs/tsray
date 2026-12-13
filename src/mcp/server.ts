@@ -186,6 +186,32 @@ export function validateReportRequest(
   }
 }
 
+export function attachStdioDisconnect(
+  transport: { onclose?: () => void },
+  input: Pick<NodeJS.ReadStream, "once" | "off">,
+  onDisconnect: () => void
+): () => void {
+  let triggered = false;
+  const trigger = (): void => {
+    if (triggered) return;
+    triggered = true;
+    cleanup();
+    onDisconnect();
+  };
+  const previousOnClose = transport.onclose;
+  transport.onclose = () => {
+    previousOnClose?.();
+    trigger();
+  };
+  const cleanup = (): void => {
+    input.off("end", trigger);
+    input.off("close", trigger);
+  };
+  input.once("end", trigger);
+  input.once("close", trigger);
+  return cleanup;
+}
+
 export async function startServe(
   controller: IndexController,
   store: DualCacheStore,
@@ -320,15 +346,18 @@ export async function startServe(
   try {
     await mcp.connect(transport);
   } catch (error) {
+    await controller.stop().catch(() => {});
     httpServer.closeAllConnections();
     httpServer.close();
     throw error;
   }
 
   let shuttingDown = false;
+  let detachStdio: (() => void) | null = null;
   const shutdown = async (exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
+    detachStdio?.();
     setTimeout(() => process.exit(exitCode), 4000).unref();
     try {
       await controller.stop();
@@ -352,6 +381,10 @@ export async function startServe(
     }
     process.exit(exitCode);
   };
+
+  detachStdio = attachStdioDisconnect(transport, process.stdin, () => {
+    void shutdown(0);
+  });
 
   process.on("SIGINT", () => {
     void shutdown(0);

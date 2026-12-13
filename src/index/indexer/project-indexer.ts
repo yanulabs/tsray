@@ -35,9 +35,11 @@ import {
   classifyCallable,
   classifyClass,
   classifyInitializer,
+  collectBindingElements,
   declarationKey,
   isNodeWithBody,
   isPublicMember,
+  isReactContextType,
   resolveSymbolTargetByIdentity,
   unwrapExpression,
 } from "./symbol-utils.js";
@@ -121,7 +123,7 @@ export function indexProject(
         path: relative,
         module: moduleName,
         loc,
-        prodLoc: isTest ? 0 : loc,
+        prodLoc: isTest || generated ? 0 : loc,
         testLoc: isTest ? loc : 0,
         generated,
         isTest,
@@ -199,6 +201,7 @@ export function indexProject(
       }
     }
     const fileId = (relative: string): string => `file:${relative}`;
+    const overloadSignatures = new Map<string, string[]>();
 
     const registerSymbol = (
       sourceFile: ts.SourceFile,
@@ -218,16 +221,37 @@ export function indexProject(
       const id = container
         ? `sym:${relative}:${container}#${name}`
         : `sym:${relative}#${name}`;
-      const stableSignature = canonicalizeTypeText(signature, context.root);
+      const existing = symbols.get(id);
+      const hasBody = isNodeWithBody(node);
+
+      if (
+        !hasBody &&
+        (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node))
+      ) {
+        const list = overloadSignatures.get(id) ?? [];
+        const overloadSig = canonicalizeTypeText(signature, context.root);
+        if (!list.includes(overloadSig)) list.push(overloadSig);
+        overloadSignatures.set(id, list);
+      }
+
+      const combinedOverloads = overloadSignatures.get(id);
+      const effectiveSignature =
+        hasBody && combinedOverloads && combinedOverloads.length > 0
+          ? combinedOverloads.join(" | ")
+          : signature;
+      const effectiveHashSignature =
+        hasBody && combinedOverloads && combinedOverloads.length > 0
+          ? combinedOverloads.join(" | ")
+          : hashSignature;
+
+      const stableSignature = canonicalizeTypeText(effectiveSignature, context.root);
       const stablePropsType = propsType === null ? null : canonicalizeTypeText(propsType, context.root);
-      const stableHashSignature = canonicalizeTypeText(hashSignature, context.root);
+      const stableHashSignature = canonicalizeTypeText(effectiveHashSignature, context.root);
       const start = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
       const end = sourceFile.getLineAndCharacterOfPosition(node.getEnd());
       const directive = getFileDirective(sourceFile);
       const normalized = normalizeNodeText(node, sourceFile);
       const { sigHash, selfHash } = computeDirectHashes(stableHashSignature, normalized, directive);
-      const existing = symbols.get(id);
-      const hasBody = isNodeWithBody(node);
 
       if (existing && !hasBody && symbolBody.get(id) === true) {
         declToId.set(node, id);
@@ -291,6 +315,11 @@ export function indexProject(
         if (ts.isFunctionDeclaration(statement)) {
           const name = statement.name?.text ?? pascalCase(path.basename(relative));
           const classification = classifyCallable(checker, statement, name, false, sourceFile);
+          const declSig = checker.getSignatureFromDeclaration(statement);
+          const signature =
+            !statement.body && declSig
+              ? checker.signatureToString(declSig)
+              : classification.signature;
           registerSymbol(
             sourceFile,
             statement,
@@ -300,7 +329,7 @@ export function indexProject(
             fileExported(statement),
             defaultExported(statement),
             classification.propsType,
-            classification.signature
+            signature
           );
           continue;
         }
@@ -322,15 +351,93 @@ export function indexProject(
             null,
             classApiSignature(statement, sourceFile)
           );
+          const seenMemberNames = new Set<string>();
           for (const member of statement.members) {
+            if (ts.isConstructorDeclaration(member) && member.body) {
+              const params = member.parameters
+                .map((parameter) => parameter.getText(sourceFile))
+                .join(", ");
+              registerSymbol(
+                sourceFile,
+                member,
+                "constructor",
+                "method",
+                name,
+                fileExported(statement) && isPublicMember(member),
+                false,
+                null,
+                `constructor(${params})`,
+                0,
+                classId
+              );
+              continue;
+            }
             if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
-              const signature = ts.isConstructorDeclaration(member)
-                ? "(constructor)"
+              const sigFromNode = checker.getSignatureFromDeclaration(member);
+              const signature = sigFromNode
+                ? checker.signatureToString(sigFromNode)
                 : checker.typeToString(checker.getTypeAtLocation(member));
+              seenMemberNames.add(member.name.text);
               registerSymbol(
                 sourceFile,
                 member,
                 member.name.text,
+                "method",
+                name,
+                fileExported(statement) && isPublicMember(member),
+                false,
+                null,
+                signature,
+                0,
+                classId
+              );
+              continue;
+            }
+            if (
+              ts.isPropertyDeclaration(member) &&
+              member.name &&
+              ts.isIdentifier(member.name) &&
+              member.initializer
+            ) {
+              const initializer = unwrapExpression(member.initializer);
+              if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+                const signature = checker.typeToString(checker.getTypeAtLocation(member));
+                seenMemberNames.add(member.name.text);
+                registerSymbol(
+                  sourceFile,
+                  member,
+                  member.name.text,
+                  "method",
+                  name,
+                  fileExported(statement) && isPublicMember(member),
+                  false,
+                  null,
+                  signature,
+                  0,
+                  classId
+                );
+              }
+              continue;
+            }
+            if (
+              (ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
+              member.name &&
+              ts.isIdentifier(member.name) &&
+              member.body
+            ) {
+              const baseName = member.name.text;
+              const memberName = seenMemberNames.has(baseName)
+                ? `${ts.isGetAccessorDeclaration(member) ? "get" : "set"}:${baseName}`
+                : baseName;
+              seenMemberNames.add(baseName);
+              const sigFromNode = checker.getSignatureFromDeclaration(member);
+              const signature = sigFromNode
+                ? checker.signatureToString(sigFromNode)
+                : checker.typeToString(checker.getTypeAtLocation(member));
+              registerSymbol(
+                sourceFile,
+                member,
+                memberName,
                 "method",
                 name,
                 fileExported(statement) && isPublicMember(member),
@@ -400,13 +507,64 @@ export function indexProject(
         }
 
         if (ts.isVariableStatement(statement)) {
+          const statementExported = fileExported(statement);
           for (const declaration of statement.declarationList.declarations) {
-            if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+            if (!declaration.initializer) continue;
+            if (!ts.isIdentifier(declaration.name)) {
+              if (!statementExported) continue;
+              for (const element of collectBindingElements(declaration.name)) {
+                if (!ts.isIdentifier(element.name)) continue;
+                const bindingName = element.name.text;
+                const bindingType = checker.getTypeAtLocation(element);
+                if (isReactContextType(checker, bindingType)) {
+                  registerSymbol(
+                    sourceFile,
+                    element,
+                    bindingName,
+                    "context",
+                    null,
+                    true,
+                    false,
+                    null,
+                    checker.typeToString(bindingType)
+                  );
+                  continue;
+                }
+                if (bindingType.getCallSignatures().length > 0) {
+                  const callable = classifyCallable(checker, element, bindingName, false, sourceFile);
+                  registerSymbol(
+                    sourceFile,
+                    element,
+                    bindingName,
+                    callable.kind,
+                    null,
+                    true,
+                    false,
+                    callable.propsType,
+                    callable.signature
+                  );
+                  continue;
+                }
+                registerSymbol(
+                  sourceFile,
+                  element,
+                  bindingName,
+                  "variable",
+                  null,
+                  true,
+                  false,
+                  null,
+                  checker.typeToString(bindingType)
+                );
+              }
+              continue;
+            }
             const name = declaration.name.text;
             const initializer = unwrapExpression(declaration.initializer);
             const hoc = classifyInitializer(initializer, checker);
+            const declaredType = checker.getTypeAtLocation(declaration);
 
-            if (hoc.kind === "context") {
+            if (hoc.kind === "context" || isReactContextType(checker, declaredType)) {
               registerSymbol(
                 sourceFile,
                 declaration,
@@ -416,7 +574,7 @@ export function indexProject(
                 fileExported(declaration),
                 false,
                 null,
-                checker.typeToString(checker.getTypeAtLocation(declaration))
+                checker.typeToString(declaredType)
               );
               continue;
             }
@@ -448,6 +606,24 @@ export function indexProject(
               continue;
             }
 
+            if (declaredType.getCallSignatures().length > 0) {
+              const callable = classifyCallable(checker, declaration, name, false, sourceFile);
+              if (callable.kind === "component" || callable.kind === "hook") {
+                registerSymbol(
+                  sourceFile,
+                  declaration,
+                  name,
+                  callable.kind,
+                  null,
+                  fileExported(declaration),
+                  false,
+                  callable.propsType,
+                  callable.signature
+                );
+                continue;
+              }
+            }
+
             if (fileExported(declaration)) {
               registerSymbol(
                 sourceFile,
@@ -458,7 +634,7 @@ export function indexProject(
                 true,
                 false,
                 null,
-                checker.typeToString(checker.getTypeAtLocation(declaration))
+                checker.typeToString(declaredType)
               );
             }
           }

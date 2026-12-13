@@ -43,9 +43,19 @@ export interface IndexControllerStatus {
   last_error: string | null;
 }
 
+export function shouldIgnoreWatchPath(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  if (!relative || relative === "." || relative.startsWith("..") || path.isAbsolute(relative)) {
+    return false;
+  }
+  const segments = relative.split(/[/\\]+/);
+  return segments.some((segment) => IGNORED_SEGMENTS.has(segment));
+}
+
 export class IndexController {
   private snapshot: IndexSnapshot | null = null;
   private building: Promise<IndexSnapshot> | null = null;
+  private queuedRebuild: { fullDiagnostics: boolean } | null = null;
   private watcher: FSWatcher | null = null;
   private pendingFiles = new Set<string>();
   private timer: NodeJS.Timeout | null = null;
@@ -87,8 +97,64 @@ export class IndexController {
   }
 
   async rebuild(options: { fullDiagnostics?: boolean } = {}): Promise<IndexSnapshot> {
-    if (this.building) return this.building;
-    this.building = Promise.resolve().then(() => {
+    if (this.building) {
+      this.queuedRebuild = {
+        fullDiagnostics: Boolean(
+          this.queuedRebuild?.fullDiagnostics || options.fullDiagnostics
+        ),
+      };
+      try {
+        await this.building;
+      } catch {
+        // Proceed to run the queued rebuild on the latest state.
+      }
+      if (this.building) return this.building;
+      if (this.queuedRebuild || this.pendingFiles.size > 0 || this.needsConfigReload) {
+        const next = this.consumeQueuedOptions();
+        return this.rebuild(next);
+      }
+      if (this.snapshot) return this.snapshot;
+    }
+
+    let currentOptions = options;
+    const run = async (): Promise<IndexSnapshot> => {
+      while (true) {
+        const snapshot = await this.executeBuild(currentOptions);
+        if (!this.queuedRebuild && this.pendingFiles.size === 0 && !this.needsConfigReload) {
+          return snapshot;
+        }
+        currentOptions = this.consumeQueuedOptions();
+      }
+    };
+
+    this.building = run();
+    try {
+      return await this.building;
+    } finally {
+      this.building = null;
+    }
+  }
+
+  private consumeQueuedOptions(): { fullDiagnostics: boolean } {
+    const queuedFull = Boolean(this.queuedRebuild?.fullDiagnostics);
+    this.queuedRebuild = null;
+    let reload = false;
+    if (this.pendingFiles.size > 0 || this.needsConfigReload) {
+      const files = [...this.pendingFiles];
+      reload = this.needsConfigReload;
+      this.pendingFiles.clear();
+      this.needsConfigReload = false;
+      try {
+        this.indexer.notifyFilesChanged(files, reload);
+      } catch (error) {
+        this.log(`[tsray] invalidation error: ${String(error)}`);
+      }
+    }
+    return { fullDiagnostics: queuedFull || reload };
+  }
+
+  private executeBuild(options: { fullDiagnostics?: boolean }): Promise<IndexSnapshot> {
+    return Promise.resolve().then(() => {
       try {
         const snapshot = this.indexer.buildIndex(options);
         const healthy = snapshot.prodErrors.length === 0 || this.indexer.allowErrors;
@@ -117,11 +183,6 @@ export class IndexController {
         throw error;
       }
     });
-    try {
-      return await this.building;
-    } finally {
-      this.building = null;
-    }
   }
 
   async getSnapshot(waitMs = 1500): Promise<IndexSnapshot> {
@@ -136,10 +197,7 @@ export class IndexController {
     if (this.watcher) return;
     this.watcher = chokidar.watch(this.indexer.root, {
       ignoreInitial: true,
-      ignored: (candidate) => {
-        const segments = candidate.split(path.sep);
-        return segments.some((segment) => IGNORED_SEGMENTS.has(segment));
-      },
+      ignored: (candidate) => shouldIgnoreWatchPath(this.indexer.root, candidate),
       awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 20 },
     });
 
@@ -166,11 +224,17 @@ export class IndexController {
   private schedule(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
+      this.timer = null;
+      if (this.building) {
+        this.queuedRebuild = {
+          fullDiagnostics: Boolean(this.queuedRebuild?.fullDiagnostics || this.needsConfigReload),
+        };
+        return;
+      }
       const files = [...this.pendingFiles];
       const reload = this.needsConfigReload;
       this.pendingFiles.clear();
       this.needsConfigReload = false;
-      this.timer = null;
       try {
         this.indexer.notifyFilesChanged(files, reload);
         void this.rebuild({ fullDiagnostics: reload }).catch((error) =>

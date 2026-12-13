@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -391,6 +393,124 @@ describe("CSS analysis", () => {
     const second = service.analyze();
     expect(second).not.toBe(first);
   });
+
+  it("reports missing classes on empty CSS Modules and avoids false inert warnings for multicol and replaced inline elements", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-css-accuracy-"));
+    try {
+      fs.mkdirSync(path.join(temp, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(temp, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", jsx: "preserve", strict: true }, include: ["src"] })
+      );
+      fs.writeFileSync(
+        path.join(temp, "src/react-shim.d.ts"),
+        `declare module "*.module.css" { const s: Record<string, string>; export default s; }
+declare module "*.css" {}
+declare namespace JSX { interface IntrinsicElements { button: { className?: string }; } }
+`
+      );
+      fs.writeFileSync(path.join(temp, "src/Empty.module.css"), "button { color: red; }\n");
+      fs.writeFileSync(
+        path.join(temp, "src/layout.css"),
+        `.multicol {
+  display: block;
+  column-count: 2;
+  column-gap: 16px;
+}
+img.icon {
+  display: inline;
+  width: 16px;
+  height: 16px;
+}
+span.badge {
+  display: inline;
+  width: 16px;
+}
+`
+      );
+      fs.writeFileSync(
+        path.join(temp, "src/Button.tsx"),
+        `import "./layout.css";
+import styles from "./Empty.module.css";
+export function Button() {
+  return <button className={styles.missing} />;
+}
+`
+      );
+
+      const indexer = new TsReactIndexer(temp, { parallel: false });
+      const analysis = new CssAnalysisService(indexer).analyze();
+
+      expect(
+        analysis.diagnostics.some(
+          (d) => d.code === "MISSING_CSS_MODULE_CLASS" && d.symbol === "missing"
+        )
+      ).toBe(true);
+      expect(
+        analysis.diagnostics.some(
+          (d) => d.code === "INERT_DECLARATION" && d.symbol === ".multicol"
+        )
+      ).toBe(false);
+      expect(
+        analysis.diagnostics.some(
+          (d) => d.code === "INERT_DECLARATION" && d.symbol === "img.icon"
+        )
+      ).toBe(false);
+      expect(
+        analysis.diagnostics.some(
+          (d) => d.code === "INERT_DECLARATION" && d.symbol === "span.badge"
+        )
+      ).toBe(true);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes css_impact and css_cascade by file filter", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-css-scope-"));
+    try {
+      fs.mkdirSync(path.join(temp, "src"), { recursive: true });
+      fs.writeFileSync(
+        path.join(temp, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", jsx: "preserve", strict: true }, include: ["src"] })
+      );
+      fs.writeFileSync(
+        path.join(temp, "src/react-shim.d.ts"),
+        `declare module "*.module.css" { const s: Record<string, string>; export default s; }
+declare namespace JSX { interface IntrinsicElements { div: { className?: string }; } }
+`
+      );
+      fs.writeFileSync(path.join(temp, "src/A.module.css"), ".root { color: red; }\n");
+      fs.writeFileSync(path.join(temp, "src/B.module.css"), ".root { color: blue; }\n");
+      fs.writeFileSync(
+        path.join(temp, "src/App.tsx"),
+        `import a from "./A.module.css";
+import b from "./B.module.css";
+export function A() { return <div className={a.root} />; }
+export function B() { return <div className={b.root} />; }
+`
+      );
+
+      const indexer = new TsReactIndexer(temp, { parallel: false });
+      const analysis = new CssAnalysisService(indexer).analyze();
+
+      const impactAll = resolveCssImpact(analysis, ".root");
+      expect(impactAll.rules).toHaveLength(2);
+      expect(impactAll.components).toHaveLength(2);
+
+      const impactA = resolveCssImpact(analysis, ".root", "A.module.css");
+      expect(impactA.rules).toHaveLength(1);
+      expect(impactA.rules?.[0]?.file).toBe("src/A.module.css");
+      expect(impactA.components).toHaveLength(1);
+      expect(impactA.components?.[0]?.component_name).toBe("A");
+
+      const cascadeA = resolveCascade(analysis, ".root", "color", "A.module.css");
+      expect(cascadeA.color).toHaveLength(1);
+      expect(cascadeA.color?.[0]?.value).toBe("red");
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("CSS MCP tools", () => {
@@ -414,6 +534,17 @@ describe("CSS MCP tools", () => {
       expect(names).toContain("css_impact");
       expect(names).toContain("css_cascade");
       expect(names).toContain("css_runtime_check");
+      expect(
+        listed.tools.find((t) => t.name === "css_impact")?.inputSchema.properties
+      ).toHaveProperty("file");
+      expect(
+        listed.tools.find((t) => t.name === "css_cascade")?.inputSchema.properties
+      ).toHaveProperty("file");
+      const runtimeProps = listed.tools.find((t) => t.name === "css_runtime_check")
+        ?.inputSchema.properties;
+      expect(runtimeProps).toHaveProperty("wait_until");
+      expect(runtimeProps).toHaveProperty("wait_for_selector");
+      expect(runtimeProps).toHaveProperty("timeout_ms");
 
       const diagnostics = await client.callTool({
         name: "css_diagnostics",

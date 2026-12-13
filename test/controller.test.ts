@@ -50,4 +50,31 @@ describe("healthy snapshot fallback", () => {
       store.close();
     }
   }, 60_000);
+
+  it("queues a follow-up rebuild when another rebuild arrives while building", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-queue-"));
+    cleanup.push(temporary);
+    fs.cpSync(fixture, temporary, { recursive: true });
+
+    const indexer = new TsReactIndexer(temporary, { parallel: false });
+    const store = new DualCacheStore(indexer.root, indexer.projectId, { overrideDb: ":memory:" });
+    const controller = new IndexController(indexer, store);
+    try {
+      let buildCount = 0;
+      const originalBuild = indexer.buildIndex.bind(indexer);
+      indexer.buildIndex = (options) => {
+        buildCount++;
+        return originalBuild(options);
+      };
+
+      const first = controller.rebuild({ fullDiagnostics: false });
+      const second = controller.rebuild({ fullDiagnostics: true });
+      await Promise.all([first, second]);
+
+      expect(buildCount).toBe(2);
+    } finally {
+      await controller.stop();
+      store.close();
+    }
+  }, 60_000);
 });

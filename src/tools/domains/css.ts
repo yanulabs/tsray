@@ -57,7 +57,14 @@ export function registerCssTools(context: ToolContext): void {
           indexed_at: analysis.indexedAt,
           css_files: analysis.files,
           tailwind_files: analysis.tailwindFiles,
-          stats: analysis.stats,
+          stats: {
+            css_files: analysis.stats.cssFiles,
+            rules: analysis.stats.rules,
+            declarations: analysis.stats.declarations,
+            variables: analysis.stats.variables,
+            bindings: analysis.stats.bindings,
+            layers: analysis.stats.layers,
+          },
           error_count: errors.length,
           warning_count: analysis.diagnostics.length - errors.length,
           possibly_unused_global_classes: analysis.diagnostics.filter(
@@ -81,6 +88,12 @@ export function registerCssTools(context: ToolContext): void {
         .describe(
           "CSS custom property (e.g. '--color-primary'), class (e.g. '.card'), or ID ('#header')."
         ),
+      file: z
+        .string()
+        .optional()
+        .describe(
+          "Optional CSS file path or suffix filter (e.g. 'Button.module.css') to scope results."
+        ),
       extra_css_files: z.array(z.string()).optional(),
       include_generated: z
         .boolean()
@@ -93,7 +106,7 @@ export function registerCssTools(context: ToolContext): void {
       if (!symbol) return errorResult({ error: "symbol_required" });
       const analysis = cssAnalysis.analyze(cssAnalysisRequest(args));
       return jsonResult(
-        resolveCssImpact(analysis, symbol),
+        resolveCssImpact(analysis, symbol, stringArg(args, "file")),
         numberArg(args, "max_chars", 30_000)
       );
     }
@@ -112,6 +125,12 @@ export function registerCssTools(context: ToolContext): void {
         .string()
         .optional()
         .describe("Optional property filter, e.g. 'color'."),
+      file: z
+        .string()
+        .optional()
+        .describe(
+          "Optional CSS file path or suffix filter (e.g. 'Button.module.css') to scope cascade rules."
+        ),
       extra_css_files: z.array(z.string()).optional(),
       include_generated: z
         .boolean()
@@ -129,7 +148,8 @@ export function registerCssTools(context: ToolContext): void {
           properties: resolveCascade(
             analysis,
             query,
-            stringArg(args, "property")
+            stringArg(args, "property"),
+            stringArg(args, "file")
           ),
         },
         numberArg(args, "max_chars", 40_000)
@@ -157,6 +177,24 @@ export function registerCssTools(context: ToolContext): void {
         .describe(
           "Viewports to inspect (defaults to 375x812 mobile and 1440x900 desktop)."
         ),
+      wait_until: z
+        .enum(["load", "domcontentloaded", "networkidle"])
+        .optional()
+        .describe(
+          "Navigation readiness event (default 'networkidle'; use 'load' or 'domcontentloaded' for dev servers with open HMR/SSE connections)."
+        ),
+      wait_for_selector: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Optional CSS selector to wait for before evaluating layout checks."),
+      timeout_ms: z
+        .number()
+        .int()
+        .min(1000)
+        .max(120_000)
+        .optional()
+        .describe("Navigation and selector wait timeout in milliseconds (default 30000)."),
       max_chars: maxCharsOptional,
     },
     async (args) => {
@@ -177,9 +215,20 @@ export function registerCssTools(context: ToolContext): void {
           width: Math.max(1, Math.trunc(item.width)),
           height: Math.max(1, Math.trunc(item.height)),
         }));
+      const waitUntil = stringArg(args, "wait_until") as
+        | "load"
+        | "domcontentloaded"
+        | "networkidle"
+        | undefined;
       const result = await runRuntimeCheck(
         url,
-        viewports.length > 0 ? viewports : undefined
+        viewports.length > 0 ? viewports : undefined,
+        {
+          waitUntil,
+          waitForSelector: stringArg(args, "wait_for_selector"),
+          timeoutMs:
+            typeof args.timeout_ms === "number" ? args.timeout_ms : undefined,
+        }
       );
       return jsonResult(result, numberArg(args, "max_chars", 40_000));
     }

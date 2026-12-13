@@ -1,5 +1,6 @@
 import {
   GitDiffError,
+  InvalidDiffGateError,
   diffMarkdown,
   runArchitecturalDiff,
 } from "../diff.js";
@@ -29,6 +30,11 @@ export function handleDiff(rest: string[], values: CliValues): void {
     );
     process.exitCode = result.failed_gates.length > 0 ? 1 : 0;
   } catch (error) {
+    if (error instanceof InvalidDiffGateError) {
+      process.stderr.write(`[tsray] ${error.message}\n`);
+      process.exitCode = 2;
+      return;
+    }
     if (error instanceof GitDiffError) {
       process.stderr.write(`[tsray] git error: ${error.message}\n`);
       process.exitCode = 2;

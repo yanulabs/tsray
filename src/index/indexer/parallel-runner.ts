@@ -11,9 +11,13 @@ import type {
   SerializedProjectIndex,
 } from "./types.js";
 
+export function workerScriptPath(): string {
+  return fileURLToPath(new URL("../worker.js", import.meta.url));
+}
+
 export function workerScriptExists(): boolean {
   try {
-    return fs.existsSync(fileURLToPath(new URL("./worker.js", import.meta.url)));
+    return fs.existsSync(workerScriptPath());
   } catch {
     return false;
   }
@@ -40,7 +44,7 @@ export function indexProjectsInParallel(
     const queue = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     const workers: Worker[] = [];
     const outputPaths: string[] = [];
-    const workerPath = fileURLToPath(new URL("./worker.js", import.meta.url));
+    const workerPath = workerScriptPath();
     const common = {
       bootstrap: bootstrap,
       projects: projects.map((project) => ({ path: project.path })),

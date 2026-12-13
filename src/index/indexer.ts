@@ -58,11 +58,12 @@ const DEPENDENCY_CACHE_FILES = new Set([
 export class TsReactIndexer {
   readonly root: string;
   readonly projectId: string;
-  readonly tsconfigPath: string;
-  readonly tsconfigPaths: string[];
+  tsconfigPath: string;
+  tsconfigPaths: string[];
   readonly workspace: boolean;
   readonly allowErrors: boolean;
   private readonly parallel: boolean;
+  private readonly resolveOptions: { tsconfig?: string; workspace?: boolean };
   config: ReturnType<typeof resolveProject>["config"];
   readonly typescriptVersion = ts.version;
 
@@ -97,6 +98,7 @@ export class TsReactIndexer {
       this.workspace = bootstrap.workspace;
       this.allowErrors = options.allowErrors ?? true;
       this.parallel = options.parallel ?? false;
+      this.resolveOptions = { workspace: bootstrap.workspace };
       this.config = bootstrap.config;
       this.parsedProjects = bootstrap.projects;
       this.activeProjects = bootstrap.projects.filter((project) => project.ownedFiles.length > 0);
@@ -119,6 +121,10 @@ export class TsReactIndexer {
     this.workspace = resolved.workspace;
     this.allowErrors = options.allowErrors ?? resolved.workspace;
     this.parallel = options.parallel ?? true;
+    this.resolveOptions = {
+      tsconfig: options.tsconfig,
+      workspace: options.workspace,
+    };
     this.config = resolved.config;
     this.projectCache = options.projectCache ?? null;
     this.cacheHasher = new ProjectCacheHasher(
@@ -268,10 +274,18 @@ export class TsReactIndexer {
   }
 
   notifyFilesChanged(changedFiles: string[], reloadConfig = false): void {
-    if (changedFiles.length > 0) this.revision++;
+    if (changedFiles.length > 0 || reloadConfig) this.revision++;
     if (reloadConfig) {
-      this.config = loadConfig(this.root);
+      try {
+        const resolved = resolveProject(this.root, this.resolveOptions);
+        this.tsconfigPath = resolved.primaryTsconfigPath;
+        this.tsconfigPaths = resolved.tsconfigPaths;
+        this.config = resolved.config;
+      } catch {
+        this.config = loadConfig(this.root);
+      }
       this.dependencyIndex = null;
+      this.projectEntryCache.clear();
       this.loadProjects();
       this.packageEntrypoints = this.collectPackageEntrypoints();
       this.diagnosticsCache.clear();

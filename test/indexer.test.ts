@@ -197,4 +197,165 @@ describe("TypeScript/React indexer", () => {
       )
     ).toBe(true);
   });
+
+  it("avoids dead-code false positives for module-level references and interface implementations", () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-deadcode-"));
+    cleanup.push(temporary);
+    fs.mkdirSync(path.join(temporary, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(temporary, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/provider.ts"),
+      `type FieldKey = "a" | "b";
+const KEYS: FieldKey[] = ["a", "b"];
+
+export interface Store {
+  read(): string[];
+}
+
+export class MemoryStore implements Store {
+  constructor(private readonly prefix: string) {}
+  read(): string[] {
+    return KEYS.map((k) => this.prefix + k);
+  }
+  unusedMethod(): number {
+    return 42;
+  }
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/index.ts"),
+      `import { MemoryStore, type Store } from "./provider";
+export function run(): string[] {
+  const store: Store = new MemoryStore("p:");
+  return store.read();
+}
+`
+    );
+
+    const snapshot = new TsReactIndexer(temporary, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    expect(getDeadCode(snapshot, false).map((s) => s.name)).toEqual([]);
+
+    const deadExported = getDeadCode(snapshot, true).map((s) => s.name);
+    expect(deadExported).not.toContain("FieldKey");
+    expect(deadExported).not.toContain("read");
+    expect(deadExported).not.toContain("constructor");
+    expect(deadExported).toContain("unusedMethod");
+  });
+
+  it("does not emit React context or render edges for non-React .use() or .createElement()", () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-react-edges-"));
+    cleanup.push(temporary);
+    fs.mkdirSync(path.join(temporary, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(temporary, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", jsx: "react-jsx", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/app.ts"),
+      `export function authMiddleware() { return true; }
+export const tagConst = "div";
+interface AppRouter { use(fn: () => boolean): void; }
+interface FakeDom { createElement(tag: string): unknown; }
+export function wire(app: AppRouter, document: FakeDom) {
+  app.use(authMiddleware);
+  return document.createElement(tagConst);
+}
+`
+    );
+
+    const snapshot = new TsReactIndexer(temporary, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    expect(snapshot.edges.some((edge) => edge.kind === "consumes_context")).toBe(false);
+    expect(snapshot.edges.some((edge) => edge.kind === "renders")).toBe(false);
+  });
+
+  it("indexes class arrow properties, accessors, constructors, destructured exports, factories, and overload signatures", () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-symbols-"));
+    cleanup.push(temporary);
+    fs.mkdirSync(path.join(temporary, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(temporary, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", jsx: "preserve", strict: true }, include: ["src"] })
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/react-shim.d.ts"),
+      `declare module "react" {
+  export type ReactNode = string | number | null | undefined;
+  export interface Context<T> { Provider: (props: { value: T; children?: ReactNode }) => ReactNode; }
+  export function createContext<T>(value: T): Context<T>;
+}
+declare namespace JSX {
+  type Element = string;
+  interface IntrinsicElements { div: Record<string, unknown>; }
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(temporary, "src/features.tsx"),
+      `import { createContext, type ReactNode } from "react";
+
+export function parse(input: string): number;
+export function parse(input: number): string;
+export function parse(input: string | number): string | number {
+  return typeof input === "string" ? input.length : String(input);
+}
+
+export class Widget {
+  private _value = 0;
+  constructor(initial: number) {
+    this._value = initial;
+  }
+  get value(): number {
+    return this._value;
+  }
+  set value(next: number) {
+    this._value = next;
+  }
+  handleClick = (delta: number): number => {
+    return this._value + delta;
+  };
+}
+
+function makeBundle() {
+  const Ctx = createContext<number>(0);
+  const useCount = (): number => 1;
+  const Badge = (): ReactNode => <div>ok</div>;
+  return { Ctx, useCount, Badge, version: 1 };
+}
+
+export const { Ctx, useCount, Badge, version } = makeBundle();
+
+function withWrapper<P>(fn: (props: P) => ReactNode): (props: P) => ReactNode {
+  return fn;
+}
+const StyledCard = withWrapper((): ReactNode => <div>card</div>);
+export const cardRef = StyledCard;
+`
+    );
+
+    const snapshot = new TsReactIndexer(temporary, { parallel: false }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    const byName = (name: string) =>
+      [...snapshot.symbols.values()].find((s) => s.name === name);
+
+    const parseSym = byName("parse");
+    expect(parseSym?.signature).toContain("input: string");
+    expect(parseSym?.signature).toContain("input: number");
+
+    expect(byName("constructor")?.kind).toBe("method");
+    expect(byName("value")?.kind).toBe("method");
+    expect(byName("set:value")?.kind).toBe("method");
+    expect(byName("handleClick")?.kind).toBe("method");
+
+    expect(byName("Ctx")?.kind).toBe("context");
+    expect(byName("useCount")?.kind).toBe("hook");
+    expect(byName("Badge")?.kind).toBe("component");
+    expect(byName("version")?.kind).toBe("variable");
+    expect(byName("StyledCard")?.kind).toBe("component");
+  });
 });

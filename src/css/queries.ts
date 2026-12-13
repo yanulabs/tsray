@@ -1,8 +1,18 @@
 import * as csstree from "css-tree";
 import type { Selector } from "css-tree";
 import { classNamesMatch } from "./class-names.js";
+import { relativePosix } from "./paths.js";
 import { compareSpecificity } from "./selectors.js";
 import type { CssAnalysis, CssSpecificity } from "./types.js";
+
+function matchesCssFile(candidate: string | null, fileFilter?: string, root?: string): boolean {
+  if (!fileFilter) return true;
+  if (!candidate) return false;
+  const filter = fileFilter.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!filter) return true;
+  const normalized = (root ? relativePosix(root, candidate) : candidate).replace(/\\/g, "/");
+  return normalized === filter || normalized.endsWith(`/${filter}`);
+}
 
 interface CascadeCandidate {
   important: boolean;
@@ -122,7 +132,8 @@ function subjectMatches(selector: string, query: string): boolean {
 export function resolveCascade(
   analysis: CssAnalysis,
   selectorQuery: string,
-  property?: string
+  property?: string,
+  file?: string
 ): Record<string, CssCascadeEntry[]> {
   const byProperty = new Map<
     string,
@@ -130,6 +141,7 @@ export function resolveCascade(
   >();
 
   for (const rule of analysis.rules) {
+    if (!matchesCssFile(rule.file, file)) continue;
     if (!subjectMatches(rule.selector, selectorQuery)) continue;
     for (const declaration of rule.declarations) {
       if (property && declaration.property !== property) continue;
@@ -217,10 +229,16 @@ export interface CssImpactResult {
 function toVariableImpact(
   analysis: CssAnalysis,
   name: string,
-  definitions: boolean
+  definitions: boolean,
+  file?: string
 ): CssVariableImpact[] {
   return analysis.variables
-    .filter((variable) => variable.name === name && variable.isDefinition === definitions)
+    .filter(
+      (variable) =>
+        variable.name === name &&
+        variable.isDefinition === definitions &&
+        matchesCssFile(variable.file, file)
+    )
     .map((variable) => ({
       name: variable.name,
       rule_id: variable.ruleId,
@@ -237,13 +255,17 @@ function normalizeClass(name: string): string {
   return name.startsWith(".") ? name.slice(1) : name;
 }
 
-export function resolveCssImpact(analysis: CssAnalysis, symbol: string): CssImpactResult {
+export function resolveCssImpact(
+  analysis: CssAnalysis,
+  symbol: string,
+  file?: string
+): CssImpactResult {
   if (symbol.startsWith("--")) {
     return {
       symbol,
       kind: "custom-property",
-      definitions: toVariableImpact(analysis, symbol, true),
-      consumers: toVariableImpact(analysis, symbol, false),
+      definitions: toVariableImpact(analysis, symbol, true, file),
+      consumers: toVariableImpact(analysis, symbol, false, file),
     };
   }
 
@@ -252,7 +274,7 @@ export function resolveCssImpact(analysis: CssAnalysis, symbol: string): CssImpa
       symbol,
       kind: "id",
       rules: analysis.rules
-        .filter((rule) => selectorMatches(rule.selector, symbol))
+        .filter((rule) => matchesCssFile(rule.file, file) && selectorMatches(rule.selector, symbol))
         .map((rule) => ({
           id: rule.id,
           file: rule.file,
@@ -272,8 +294,10 @@ export function resolveCssImpact(analysis: CssAnalysis, symbol: string): CssImpa
 
   const className = normalizeClass(symbol);
   const rules = analysis.rules
-    .filter((rule) =>
-      rule.classes.some((binding) => classNamesMatch(binding.name, className))
+    .filter(
+      (rule) =>
+        matchesCssFile(rule.file, file) &&
+        rule.classes.some((binding) => classNamesMatch(binding.name, className))
     )
     .map((rule) => ({
       id: rule.id,
@@ -294,7 +318,8 @@ export function resolveCssImpact(analysis: CssAnalysis, symbol: string): CssImpa
     .filter(
       (binding) =>
         binding.resolutionKind !== "dynamic-unresolved" &&
-        classNamesMatch(binding.className, className)
+        classNamesMatch(binding.className, className) &&
+        matchesCssFile(binding.targetCssFile, file, analysis.root)
     )
     .map((binding) => ({
       ts_file: binding.tsFile,

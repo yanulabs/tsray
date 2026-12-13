@@ -33,6 +33,15 @@ export function duplicatePropertyDiagnostics(
   return diagnostics;
 }
 
+const REPLACED_INLINE_SUBJECT_RE =
+  /^(?:img|svg|video|canvas|iframe|input|select|textarea|object|embed|audio|picture)(?=$|[.#:[])/i;
+
+function isReplacedInlineSelector(selector: string): boolean {
+  const parts = selector.trim().split(/[\s>+~]+/);
+  const subject = parts[parts.length - 1] ?? "";
+  return REPLACED_INLINE_SUBJECT_RE.test(subject);
+}
+
 export function inertDeclarationDiagnostics(
   declarations: readonly CssDeclarationRecord[],
   file: string,
@@ -59,8 +68,12 @@ export function inertDeclarationDiagnostics(
 
   const display = properties.get("display");
   const position = properties.get("position");
+  const isMulticol =
+    properties.has("columns") ||
+    properties.has("column-count") ||
+    properties.has("column-width");
 
-  if (display === "inline") {
+  if (display === "inline" && !isReplacedInlineSelector(selector)) {
     for (const property of [
       "width",
       "height",
@@ -80,6 +93,7 @@ export function inertDeclarationDiagnostics(
     !["flex", "inline-flex", "grid", "inline-grid", "contents", "none"].includes(display)
   ) {
     for (const property of ["gap", "row-gap", "column-gap", "justify-content", "align-items"]) {
+      if (isMulticol && (property === "column-gap" || property === "gap")) continue;
       if (properties.has(property)) {
         add(
           property,

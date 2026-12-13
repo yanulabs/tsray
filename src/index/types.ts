@@ -300,6 +300,10 @@ export interface TsrayConfig {
   entrypoints: string[];
   /** Extra exclusion glob patterns merged with the built-in exclusions. */
   exclude: string[];
+  /** Additional tsconfig files or project directories to index alongside the primary config. */
+  projects: string[];
+  /** Whether to auto-discover sibling test tsconfigs (e.g. tsconfig.test.json). */
+  includeTestConfigs: boolean;
   /** Optional project name override. */
   projectId?: string;
   summaries: {

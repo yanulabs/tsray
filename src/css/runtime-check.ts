@@ -4,6 +4,14 @@ export interface RuntimeViewport {
   height: number;
 }
 
+export type RuntimeWaitUntil = "load" | "domcontentloaded" | "networkidle";
+
+export interface RuntimeCheckOptions {
+  waitUntil?: RuntimeWaitUntil;
+  waitForSelector?: string;
+  timeoutMs?: number;
+}
+
 export interface RuntimeCheckIssue {
   viewport: string;
   type: string;
@@ -21,7 +29,11 @@ export interface RuntimeCheckResult {
 interface RuntimePage {
   goto(
     url: string,
-    options: { waitUntil: "load" | "domcontentloaded" | "networkidle"; timeout: number }
+    options: { waitUntil: RuntimeWaitUntil; timeout: number }
+  ): Promise<unknown>;
+  waitForSelector?(
+    selector: string,
+    options: { timeout: number }
   ): Promise<unknown>;
   evaluate<TArgument, TResult>(
     pageFunction: (argument: TArgument) => TResult,
@@ -58,8 +70,13 @@ const DEFAULT_VIEWPORTS: RuntimeViewport[] = [
  */
 export async function runRuntimeCheck(
   url: string,
-  viewports: RuntimeViewport[] = DEFAULT_VIEWPORTS
+  viewports: RuntimeViewport[] = DEFAULT_VIEWPORTS,
+  options: RuntimeCheckOptions = {}
 ): Promise<RuntimeCheckResult> {
+  const waitUntil: RuntimeWaitUntil = options.waitUntil ?? "networkidle";
+  const timeoutMs = Number.isFinite(options.timeoutMs)
+    ? Math.max(1000, Math.min(120_000, Math.trunc(options.timeoutMs!)))
+    : 30_000;
   const moduleName = "playwright";
   let playwright: PlaywrightModule;
   try {
@@ -97,7 +114,10 @@ export async function runRuntimeCheck(
       let page: RuntimePage | null = null;
       try {
         page = await context.newPage();
-        await page.goto(url, { waitUntil: "networkidle", timeout: 30_000 });
+        await page.goto(url, { waitUntil, timeout: timeoutMs });
+        if (options.waitForSelector && page.waitForSelector) {
+          await page.waitForSelector(options.waitForSelector, { timeout: timeoutMs });
+        }
 
         const found = await page.evaluate((viewportName: string) => {
           type AnyElement = any;

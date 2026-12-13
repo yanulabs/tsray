@@ -63,6 +63,8 @@ describe("MCP tool surface", () => {
       expect(info.isError).toBeFalsy();
       const infoJson = JSON.parse(textOf(info)) as { project_id: string; symbols: number };
       expect(infoJson.project_id).toBe("fixture-react-app");
+      expect(infoJson).not.toHaveProperty("projectId");
+      expect(infoJson).not.toHaveProperty("indexState");
       expect(infoJson.symbols).toBeGreaterThan(0);
 
       const tree = await client.callTool({
@@ -141,6 +143,8 @@ describe("MCP tool surface", () => {
       expect(verboseText.length).toBeLessThan(12_000);
       expect(verboseJson.tool_count).toBeGreaterThanOrEqual(20);
       expect(verboseJson.project_configs.length).toBeGreaterThan(0);
+      expect(verboseJson.project_configs[0]).toHaveProperty("file_count");
+      expect(verboseJson.project_configs[0]).not.toHaveProperty("fileCount");
       expect(verboseJson.projects.length).toBeGreaterThan(0);
       expect(verboseJson.total_projects).toBe(1);
       expect(verboseJson.returned).toBe(1);
