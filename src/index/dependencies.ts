@@ -103,10 +103,133 @@ function pnpmBaseVersion(version: string): string {
   return version.split("(")[0]!.replace(/^link:/, "");
 }
 
+interface YarnLockEntry {
+  version?: string;
+  integrity?: string;
+  resolved?: string;
+  dependencies?: Record<string, string>;
+}
+
+function unquoteYarnToken(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseYarnV1Lockfile(content: string): Record<string, YarnLockEntry> {
+  const entries: Record<string, YarnLockEntry> = {};
+  let current: YarnLockEntry | null = null;
+  let inDependencies = false;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    if (!rawLine.startsWith(" ") && trimmed.endsWith(":")) {
+      const header = trimmed.slice(0, -1).trim();
+      current = {};
+      inDependencies = false;
+      entries[header] = current;
+      continue;
+    }
+
+    if (!current) continue;
+    const indent = rawLine.length - rawLine.trimStart().length;
+    if (indent <= 2) {
+      inDependencies = false;
+      if (trimmed === "dependencies:" || trimmed === "optionalDependencies:") {
+        inDependencies = true;
+        current.dependencies ??= {};
+        continue;
+      }
+      const match = /^([A-Za-z0-9_-]+)\s+(.+)$/.exec(trimmed);
+      if (!match) continue;
+      const [, field, rawValue] = match;
+      const value = unquoteYarnToken(rawValue!);
+      if (field === "version") current.version = value;
+      else if (field === "integrity") current.integrity = value;
+      else if (field === "resolved") current.resolved = value;
+      continue;
+    }
+
+    if (inDependencies) {
+      const depMatch = /^(?:"([^"]+)"|'([^']+)'|(\S+))\s+(.+)$/.exec(trimmed);
+      if (!depMatch) continue;
+      const depName = depMatch[1] ?? depMatch[2] ?? depMatch[3];
+      const depVersion = unquoteYarnToken(depMatch[4]!);
+      if (depName) {
+        current.dependencies ??= {};
+        current.dependencies[depName] = depVersion;
+      }
+    }
+  }
+
+  return entries;
+}
+
+function indexYarnEntries(
+  raw: Record<string, unknown>
+): { byDescriptor: Map<string, YarnLockEntry>; byName: Map<string, YarnLockEntry> } {
+  const byDescriptor = new Map<string, YarnLockEntry>();
+  const byName = new Map<string, YarnLockEntry>();
+
+  for (const [header, value] of Object.entries(raw)) {
+    if (header === "__metadata") continue;
+    const record = asRecord(value);
+    const depsRaw = asRecord(record.dependencies);
+    const dependencies: Record<string, string> = {};
+    for (const [depName, depVersion] of Object.entries(depsRaw)) {
+      if (typeof depVersion === "string") dependencies[depName] = depVersion;
+    }
+    const entry: YarnLockEntry = {
+      version: typeof record.version === "string" ? record.version : undefined,
+      integrity:
+        typeof record.integrity === "string"
+          ? record.integrity
+          : typeof record.checksum === "string"
+            ? record.checksum
+            : undefined,
+      resolved:
+        typeof record.resolved === "string"
+          ? record.resolved
+          : typeof record.resolution === "string"
+            ? record.resolution
+            : undefined,
+      dependencies,
+    };
+
+    for (const part of header.split(",")) {
+      const descriptor = unquoteYarnToken(part);
+      if (!descriptor) continue;
+      byDescriptor.set(descriptor, entry);
+      const atIndex = descriptor.startsWith("@")
+        ? descriptor.indexOf("@", 1)
+        : descriptor.indexOf("@");
+      if (atIndex > 0) {
+        const pkgName = descriptor.slice(0, atIndex);
+        const range = descriptor.slice(atIndex + 1).replace(/^npm:/, "");
+        byDescriptor.set(`${pkgName}@${range}`, entry);
+        if (!byName.has(pkgName)) byName.set(pkgName, entry);
+      }
+    }
+  }
+
+  return { byDescriptor, byName };
+}
+
 export class WorkspaceDependencyIndex {
   private readonly manifests = new Map<string, { directory: string; manifest: PackageManifest; hash: string }>();
   private readonly packagesByName = new Map<string, string>();
   private readonly lock: { kind: "pnpm" | "npm" | "yarn"; data: Record<string, unknown> } | null;
+  private readonly yarnIndex: {
+    byDescriptor: Map<string, YarnLockEntry>;
+    byName: Map<string, YarnLockEntry>;
+  } | null = null;
   private readonly fingerprintCache = new Map<string, string>();
   private readonly revisionCache = new Map<string, string | null>();
 
@@ -125,9 +248,21 @@ export class WorkspaceDependencyIndex {
       const data = readJson<Record<string, unknown>>(npmFile);
       this.lock = data ? { kind: "npm", data } : null;
     } else if (fs.existsSync(yarnFile)) {
-      try {
-        this.lock = { kind: "yarn", data: asRecord(parseYaml(fs.readFileSync(yarnFile, "utf8"))) };
-      } catch {
+      const rawText = fs.readFileSync(yarnFile, "utf8");
+      let parsed: Record<string, unknown> | null;
+      if (/^#\s*yarn lockfile v1\b/m.test(rawText)) {
+        parsed = parseYarnV1Lockfile(rawText);
+      } else {
+        try {
+          parsed = asRecord(parseYaml(rawText));
+        } catch {
+          parsed = parseYarnV1Lockfile(rawText);
+        }
+      }
+      if (parsed && Object.keys(parsed).length > 0) {
+        this.lock = { kind: "yarn", data: parsed };
+        this.yarnIndex = indexYarnEntries(parsed);
+      } else {
         this.lock = null;
       }
     } else {
@@ -148,12 +283,23 @@ export class WorkspaceDependencyIndex {
     }
 
     for (const directory of directories) {
-      const manifest = readJson<PackageManifest>(path.join(directory, "package.json"));
-      if (!manifest) continue;
-      const hash = sha256(stableStringify(manifestPayload(manifest)));
-      this.manifests.set(path.resolve(directory), { directory: path.resolve(directory), manifest, hash });
-      if (manifest.name) this.packagesByName.set(manifest.name, path.resolve(directory));
+      this.loadManifest(directory);
     }
+  }
+
+  private loadManifest(
+    directory: string
+  ): { directory: string; manifest: PackageManifest; hash: string } | null {
+    const resolvedDir = path.resolve(directory);
+    const existing = this.manifests.get(resolvedDir);
+    if (existing) return existing;
+    const manifest = readJson<PackageManifest>(path.join(resolvedDir, "package.json"));
+    if (!manifest) return null;
+    const hash = sha256(stableStringify(manifestPayload(manifest)));
+    const entry = { directory: resolvedDir, manifest, hash };
+    this.manifests.set(resolvedDir, entry);
+    if (manifest.name) this.packagesByName.set(manifest.name, resolvedDir);
+    return entry;
   }
 
   localDependencies(projectPath: string): LocalWorkspaceDependency[] {
@@ -209,13 +355,17 @@ export class WorkspaceDependencyIndex {
       visited.add(key);
       const localDirectory = this.resolveLocalDirectory(name, specifier, importer);
       if (localDirectory && (specifier.startsWith("workspace:") || specifier.startsWith("link:"))) {
-        const local = this.manifests.get(localDirectory)!;
-        const localHash = sha256(stableStringify(productionManifestPayload(local.manifest)));
-        resolved.push({ name, version: specifier, integrity: localHash, local: true });
-        this.visitManifest(local.manifest, localDirectory, visit, visited);
+        const local = this.manifests.get(localDirectory) ?? this.loadManifest(localDirectory);
+        if (local) {
+          const localHash = sha256(stableStringify(productionManifestPayload(local.manifest)));
+          resolved.push({ name, version: specifier, integrity: localHash, local: true });
+          this.visitManifest(local.manifest, localDirectory, visit, visited);
+        } else {
+          resolved.push({ name, version: specifier, local: true });
+        }
         return;
       }
-      const entry = this.resolveExternal(name, importer, versionHint);
+      const entry = this.resolveExternal(name, importer, versionHint ?? specifier);
       resolved.push({ name, version: entry?.version ?? versionHint ?? specifier, integrity: entry?.integrity, resolved: entry?.resolved });
       for (const [child, childVersion] of Object.entries(entry?.dependencies ?? {})) {
         visit(child, String(childVersion), entry?.importer ?? importer, String(childVersion));
@@ -224,7 +374,7 @@ export class WorkspaceDependencyIndex {
     if (project) {
       const importer = this.importerKey(path.dirname(projectPath));
       for (const [name, specifier] of Object.entries(direct)) {
-        const locked = this.lockedDirect(name, importer);
+        const locked = this.lockedDirect(name, importer, specifier);
         visit(name, specifier, importer, locked?.version);
       }
     }
@@ -248,16 +398,21 @@ export class WorkspaceDependencyIndex {
       const key = `local:${importer}:${name}:${specifier}`;
       if (visited.has(key)) continue;
       visited.add(key);
-      const locked = this.lockedDirect(name, importer);
+      const locked = this.lockedDirect(name, importer, specifier);
       visit(name, specifier, importer, locked?.version);
     }
   }
 
   private resolveLocalDirectory(name: string, specifier: string, importer: string): string | null {
-    const locked = this.lockedDirect(name, importer)?.version;
-    if (locked?.startsWith("link:")) {
+    const locked = this.lockedDirect(name, importer, specifier)?.version;
+    const linkSpec = locked?.startsWith("link:")
+      ? locked
+      : specifier.startsWith("link:")
+        ? specifier
+        : null;
+    if (linkSpec) {
       const directory = importer === "." ? this.root : path.resolve(this.root, importer);
-      return path.resolve(directory, locked.slice("link:".length));
+      return path.resolve(directory, linkSpec.slice("link:".length));
     }
     return this.packagesByName.get(name) ?? null;
   }
@@ -267,7 +422,7 @@ export class WorkspaceDependencyIndex {
     return relative || ".";
   }
 
-  private lockedDirect(name: string, importer: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+  private lockedDirect(name: string, importer: string, specifier?: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
     if (this.lock?.kind === "pnpm") {
       const importerRecord = asRecord(asRecord(this.lock.data.importers)[importer]);
       let entry: Record<string, unknown> = {};
@@ -287,15 +442,7 @@ export class WorkspaceDependencyIndex {
       return { version: resolved?.version, integrity: resolved?.integrity, resolved: resolved?.resolved, dependencies: resolved?.dependencies, importer: resolved?.importer };
     }
     if (this.lock?.kind === "yarn") {
-      const entry = Object.entries(this.lock.data).find(([key]) => key.startsWith(`${name}@`))?.[1];
-      const record = asRecord(entry);
-      return {
-        version: typeof record.version === "string" ? record.version : undefined,
-        integrity: typeof record.integrity === "string" ? record.integrity : undefined,
-        resolved: typeof record.resolved === "string" ? record.resolved : undefined,
-        dependencies: asRecord(record.dependencies),
-        importer,
-      };
+      return this.yarnPackage(name, importer, specifier);
     }
     return null;
   }
@@ -303,8 +450,29 @@ export class WorkspaceDependencyIndex {
   private resolveExternal(name: string, importer: string, versionHint?: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
     if (this.lock?.kind === "pnpm") return this.pnpmPackage(name, versionHint);
     if (this.lock?.kind === "npm") return this.npmPackage(name, importer);
-    if (this.lock?.kind === "yarn") return this.lockedDirect(name, importer);
+    if (this.lock?.kind === "yarn") return this.yarnPackage(name, importer, versionHint);
     return null;
+  }
+
+  private yarnPackage(
+    name: string,
+    importer: string,
+    specifier?: string
+  ): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+    if (!this.yarnIndex) return null;
+    const normalizedSpec = specifier?.replace(/^npm:/, "");
+    const entry =
+      (specifier ? this.yarnIndex.byDescriptor.get(`${name}@${specifier}`) : undefined) ??
+      (normalizedSpec ? this.yarnIndex.byDescriptor.get(`${name}@${normalizedSpec}`) : undefined) ??
+      this.yarnIndex.byName.get(name);
+    if (!entry) return null;
+    return {
+      version: entry.version,
+      integrity: entry.integrity,
+      resolved: entry.resolved,
+      dependencies: entry.dependencies,
+      importer,
+    };
   }
 
   private pnpmPackage(name: string, version?: string): { integrity?: string; resolved?: string; dependencies?: Record<string, unknown> } | null {
