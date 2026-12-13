@@ -120,13 +120,44 @@ export function isPublicMember(node: ts.ClassElement): boolean {
 }
 
 export function isNodeWithBody(node: ts.Node): boolean {
-  return (
-    (ts.isFunctionDeclaration(node) ||
-      ts.isFunctionExpression(node) ||
-      ts.isMethodDeclaration(node) ||
-      ts.isArrowFunction(node)) &&
-    Boolean(node.body)
-  );
+  if (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isConstructorDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  ) {
+    return Boolean(node.body);
+  }
+  if (ts.isPropertyDeclaration(node) && node.initializer) {
+    const initializer = unwrapExpression(node.initializer);
+    return ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer);
+  }
+  return false;
+}
+
+export function isReactContextType(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const typeText = checker.typeToString(type);
+  return /(^|[.\s<|&])Context(?=$|[.\s<|&>])/.test(typeText);
+}
+
+export function collectBindingElements(pattern: ts.BindingName): ts.BindingElement[] {
+  const result: ts.BindingElement[] = [];
+  const visit = (node: ts.BindingName): void => {
+    if (ts.isIdentifier(node)) return;
+    for (const element of node.elements) {
+      if (ts.isOmittedExpression(element)) continue;
+      if (ts.isIdentifier(element.name)) {
+        result.push(element);
+      } else {
+        visit(element.name);
+      }
+    }
+  };
+  visit(pattern);
+  return result;
 }
 
 export function unwrapExpression(expression: ts.Expression): ts.Expression {
@@ -303,7 +334,26 @@ export function symbolIdForDeclaration(node: ts.Node, root: string): string | nu
   if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
     return `sym:${relative}#${node.name.text}`;
   }
-  if (ts.isMethodDeclaration(node) && node.name && ts.isIdentifier(node.name)) {
+  if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
+    return `sym:${relative}#${node.name.text}`;
+  }
+  if (ts.isConstructorDeclaration(node)) {
+    const parent = node.parent;
+    if (parent && ts.isClassDeclaration(parent)) {
+      return `sym:${relative}:${parent.name?.text ?? fallbackName}#constructor`;
+    }
+  }
+  if (
+    (ts.isMethodDeclaration(node) ||
+      ts.isGetAccessorDeclaration(node) ||
+      ts.isSetAccessorDeclaration(node) ||
+      (ts.isPropertyDeclaration(node) &&
+        node.initializer &&
+        (ts.isArrowFunction(unwrapExpression(node.initializer)) ||
+          ts.isFunctionExpression(unwrapExpression(node.initializer))))) &&
+    node.name &&
+    ts.isIdentifier(node.name)
+  ) {
     const parent = node.parent;
     if (parent && ts.isClassDeclaration(parent)) {
       return `sym:${relative}:${parent.name?.text ?? fallbackName}#${node.name.text}`;
@@ -361,6 +411,8 @@ export function isReferenceIdentifier(node: ts.Identifier): boolean {
       ts.isEnumDeclaration(parent) ||
       ts.isEnumMember(parent) ||
       ts.isMethodDeclaration(parent) ||
+      ts.isGetAccessorDeclaration(parent) ||
+      ts.isSetAccessorDeclaration(parent) ||
       ts.isPropertyDeclaration(parent) ||
       ts.isPropertySignature(parent) ||
       ts.isMethodSignature(parent) ||

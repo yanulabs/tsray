@@ -45,6 +45,64 @@ export interface ProjectEdgeContext {
   resolveSymbolTarget(symbol: ts.Symbol, checker: ts.TypeChecker, declToId: Map<ts.Node, string>): string | null;
 }
 
+function isReactSymbolOrigin(checker: ts.TypeChecker, expression: ts.Expression): boolean {
+  if (ts.isPropertyAccessExpression(expression)) {
+    const receiver = expression.expression;
+    if (ts.isIdentifier(receiver) && receiver.text === "document") return false;
+    const receiverType = checker.typeToString(checker.getTypeAtLocation(receiver));
+    if (/\b(?:Document|HTMLDocument|XMLDocument)\b/.test(receiverType)) return false;
+  }
+
+  let symbol = checker.getSymbolAtLocation(expression);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    try {
+      symbol = checker.getAliasedSymbol(symbol);
+    } catch {
+      // Fall back to direct symbol inspection.
+    }
+  }
+  const declarations = symbol?.getDeclarations() ?? [];
+  if (declarations.length === 0) {
+    // Unresolved external call (e.g. untyped ambient React): only allow bare
+    // identifier or `React.*` property access.
+    if (ts.isPropertyAccessExpression(expression)) {
+      return ts.isIdentifier(expression.expression) && expression.expression.text === "React";
+    }
+    return ts.isIdentifier(expression);
+  }
+
+  for (const declaration of declarations) {
+    const fileName = declaration.getSourceFile().fileName.replace(/\\/g, "/");
+    if (/(?:^|\/)(?:@types\/)?react(?:\/|\.|-shim\.)/i.test(fileName)) return true;
+    let current: ts.Node | undefined = declaration.parent;
+    while (current) {
+      if (
+        ts.isModuleDeclaration(current) &&
+        ts.isStringLiteral(current.name) &&
+        /^react(?:\/|$)/.test(current.name.text)
+      ) {
+        return true;
+      }
+      if (ts.isModuleDeclaration(current) && ts.isIdentifier(current.name) && current.name.text === "React") {
+        return true;
+      }
+      current = current.parent;
+    }
+  }
+  return false;
+}
+
+function isContextArgument(
+  checker: ts.TypeChecker,
+  argument: ts.Expression,
+  targetId: string,
+  symbols: Map<string, SymbolRecord>
+): boolean {
+  if (symbols.get(targetId)?.kind === "context") return true;
+  const typeText = checker.typeToString(checker.getTypeAtLocation(argument));
+  return /(^|[.\s<|&])Context(?=$|[.\s<|&>])/.test(typeText);
+}
+
 export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
   addEdge: (fromId: string, toId: string, kind: EdgeKind, relative: string, line: number, via?: string) => void;
 } {
@@ -282,18 +340,24 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
           const calleeText = node.expression.getText(sourceFile);
           const calleeName = resolvedSymbolName(checker, node.expression) ?? calleeText.split(".").pop();
           if ((calleeName === "useContext" || calleeName === "use") && node.arguments.length > 0) {
-            const contextId = resolveDeclarationTarget(checker, node.arguments[0]!, declToId);
-            if (contextId) {
+            const firstArg = node.arguments[0]!;
+            const contextId = resolveDeclarationTarget(checker, firstArg, declToId);
+            if (
+              contextId &&
+              isContextArgument(checker, firstArg, contextId, symbols) &&
+              isReactSymbolOrigin(checker, node.expression)
+            ) {
               addEdge(currentId, contextId, "consumes_context", relative, line);
-              skipReferenceNodes.add(node.arguments[0]!);
+              skipReferenceNodes.add(firstArg);
             }
           }
 
           if (calleeName === "createElement" && node.arguments.length > 0) {
-            const target = resolveDeclarationTarget(checker, node.arguments[0]!, declToId);
-            if (target) {
+            const firstArg = node.arguments[0]!;
+            const target = resolveDeclarationTarget(checker, firstArg, declToId);
+            if (target && isReactSymbolOrigin(checker, node.expression)) {
               addEdge(currentId, target, "renders", relative, line);
-              skipReferenceNodes.add(node.arguments[0]!);
+              skipReferenceNodes.add(firstArg);
             }
           }
 
