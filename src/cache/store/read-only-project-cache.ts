@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { ProjectCacheEntry, ProjectCacheProvider } from "../../index/types.js";
+import { PROJECT_CACHE_VERSION } from "../../index/types.js";
 
 export class ReadOnlyProjectCacheStore implements ProjectCacheProvider {
   private readonly database: DatabaseSync | null;
@@ -31,7 +32,7 @@ export class ReadOnlyProjectCacheStore implements ProjectCacheProvider {
         if (!row) continue;
         const entry = JSON.parse(row.payload_json) as ProjectCacheEntry;
         if (
-          entry.cacheVersion !== 5 ||
+          entry.cacheVersion !== PROJECT_CACHE_VERSION ||
           entry.projectPath !== row.project_path ||
           entry.inputHash !== row.input_hash ||
           entry.projectSigHash !== row.project_sig_hash ||
