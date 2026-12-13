@@ -26,10 +26,6 @@ export function getFanCounts(
   return { fanIn: graph.fanIn.get(id) ?? 0, fanOut: graph.fanOut.get(id) ?? 0 };
 }
 
-export function getTestReachable(snapshot: IndexSnapshot): ReadonlySet<string> {
-  return graphOf(snapshot).testReachable;
-}
-
 export function getModuleOverview(
   snapshot: IndexSnapshot,
   moduleName: string
@@ -295,8 +291,4 @@ export function explainDependency(
     symbol_edges: symbolEdges,
     symbols,
   };
-}
-
-export function getCycleMembers(snapshot: IndexSnapshot): Set<string> {
-  return new Set(snapshot.moduleCycles.flat());
 }

@@ -15,6 +15,10 @@
 - Bare property accesses (getters and other non-call reads) now emit `references` edges, so
   `get_references` resolves getter usages and dead-code analysis no longer flags live
   getters as unused.
+- Removed unreferenced internal exports found by tsray's own dead-code audit
+  (`mergeProject`, `getTestReachable`, `getCycleMembers`, `CachedSummary`,
+  `SOURCE_FILE_RE`, `TsReactIndexer.getLastHealthySnapshot`, and
+  `CssAnalysisService.clear`).
 
 ## 0.3.0 — 2026-12-13
 

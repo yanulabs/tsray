@@ -116,5 +116,3 @@ export const DEFAULT_ENTRYPOINTS = [
 ] as const;
 
 export const TEST_FILE_RE = /(\.(test|spec|stories)\.[cm]?[jt]sx?$|\/__(tests|mocks)__\/|(^|\/)(test|tests)\/)/;
-
-export const SOURCE_FILE_RE = /\.[cm]?[jt]sx?$/;
