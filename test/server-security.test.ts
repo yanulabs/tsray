@@ -1,5 +1,6 @@
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { validateReportRequest } from "../src/mcp/server.js";
+import { attachStdioDisconnect, validateReportRequest } from "../src/mcp/server.js";
 
 function request(
   method: string | undefined,
@@ -84,5 +85,31 @@ describe("report HTTP request validation", () => {
       status: 403,
       error: "forbidden",
     });
+  });
+
+  it("triggers shutdown once when stdin closes or MCP transport disconnects", async () => {
+    let calls = 0;
+    const stream = new PassThrough();
+    const transport: { onclose?: () => void } = {};
+    attachStdioDisconnect(transport, stream as unknown as NodeJS.ReadStream, () => {
+      calls++;
+    });
+    stream.end();
+    stream.resume();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    transport.onclose?.();
+    expect(calls).toBe(1);
+
+    let transportCalls = 0;
+    const stream2 = new PassThrough();
+    const transport2: { onclose?: () => void } = {};
+    attachStdioDisconnect(transport2, stream2 as unknown as NodeJS.ReadStream, () => {
+      transportCalls++;
+    });
+    transport2.onclose?.();
+    stream2.end();
+    stream2.resume();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(transportCalls).toBe(1);
   });
 });
