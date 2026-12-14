@@ -4,6 +4,10 @@
 
 ### Changed
 
+- README trimmed from ~790 to ~225 lines: deep reference (hashing, storage internals, CSS and
+  diff mechanics, full tool/response parameters) now lives in `docs/ARCHITECTURE.md`, the
+  bundled agent skill, and `tsray help`; the README keeps install, quick start, CLI/MCP setup,
+  configuration, and limitations.
 - Internal refactor: `indexProject` diagnostics collection and symbol registration extracted
   into `project-diagnostics.ts` and `project-symbols.ts` (behavior-preserving; identical
   graph digests before/after).

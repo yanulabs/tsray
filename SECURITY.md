@@ -2,8 +2,8 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest released `0.1.x` version. Older versions should be
-upgraded before reporting an issue.
+Security fixes are provided for the latest release. Older versions should be upgraded before
+reporting an issue.
 
 ## Reporting a vulnerability
 
