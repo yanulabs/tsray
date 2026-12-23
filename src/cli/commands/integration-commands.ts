@@ -6,7 +6,7 @@ import {
   boolValue,
   stringValue,
   type CliValues,
-} from "../command-context.js";
+} from "../values.js";
 
 export async function handleIntegrationCommand(
   command: string,

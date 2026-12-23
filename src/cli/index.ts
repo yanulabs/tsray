@@ -1,17 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { formatVersion } from "../version.js";
-import {
-  boolValue,
-  UsageError,
-  type CliValues,
-} from "./command-context.js";
-import { handleDb } from "./commands/db-command.js";
-import { handleDiff } from "./commands/diff-command.js";
-import { handleExport } from "./commands/export-command.js";
-import { handleIndex } from "./commands/index-command.js";
-import { handleIntegrationCommand } from "./commands/integration-commands.js";
-import { handleServe } from "./commands/serve.js";
+import { boolValue, UsageError, type CliValues } from "./values.js";
 import { USAGE } from "./usage.js";
 
 async function main(): Promise<void> {
@@ -82,24 +72,37 @@ async function main(): Promise<void> {
     return;
   }
 
+  const { handleIntegrationCommand } = await import(
+    "./commands/integration-commands.js"
+  );
   if (await handleIntegrationCommand(command, rest, cliValues)) return;
 
   switch (command) {
-    case "serve":
+    case "serve": {
+      const { handleServe } = await import("./commands/serve.js");
       await handleServe(rest, cliValues);
       return;
-    case "index":
+    }
+    case "index": {
+      const { handleIndex } = await import("./commands/index-command.js");
       handleIndex(rest, cliValues);
       return;
-    case "export":
+    }
+    case "export": {
+      const { handleExport } = await import("./commands/export-command.js");
       handleExport(rest, cliValues);
       return;
-    case "diff":
+    }
+    case "diff": {
+      const { handleDiff } = await import("./commands/diff-command.js");
       handleDiff(rest, cliValues);
       return;
-    case "db":
+    }
+    case "db": {
+      const { handleDb } = await import("./commands/db-command.js");
       handleDb(rest, cliValues);
       return;
+    }
     default:
       process.stderr.write(`Unknown command: ${command}\n\n${USAGE}`);
       process.exitCode = 2;
