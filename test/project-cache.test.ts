@@ -4,12 +4,19 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
+import { resolveProjectEntries } from "../src/index/indexer/project-resolver.js";
+import { ProjectCacheHasher } from "../src/index/indexer/cache-hasher.js";
 import { WorkspaceDependencyIndex } from "../src/index/dependencies.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import { getDeadCode, getHotspots } from "../src/index/queries.js";
 import { stableStringify } from "../src/index/hasher.js";
 import { statFingerprint } from "../src/index/indexer/cache-hasher.js";
-import type { IndexSnapshot } from "../src/index/types.js";
+import type {
+  IndexSnapshot,
+  ProjectCacheEntry,
+  ProjectCacheProvider,
+} from "../src/index/types.js";
+import type { ParsedProject, SerializedProjectIndex } from "../src/index/indexer/types.js";
 
 const cleanup: string[] = [];
 
@@ -263,6 +270,94 @@ describe("per-project persistent cache", () => {
     fs.appendFileSync(lockPath, "\n  unrelated-package@9.0.0:\n    resolution: { integrity: sha512-unrelated }\n");
     const unrelatedEdit = run(root);
     expect(unrelatedEdit.projectMetrics).toMatchObject({ projects_cached: 4, projects_rebuilt: 0 });
+  });
+
+  it("batches cold rebuilds across dependent projects into one worker pass", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-cold-batch-"));
+    cleanup.push(root);
+    const project = (relative: string, references: string[] = []): ParsedProject => {
+      const directory = path.join(root, relative);
+      fs.mkdirSync(directory, { recursive: true });
+      return {
+        path: path.join(directory, "tsconfig.json"),
+        options: {},
+        fileNames: [],
+        programFiles: [],
+        ownedFiles: [],
+        references,
+      };
+    };
+    const first = project("packages/first");
+    const second = project("packages/second", [first.path]);
+    const parsedProjects = [first, second];
+    const activeProjects = [first, second];
+    const saved = new Map<string, ProjectCacheEntry>();
+    const projectCache: ProjectCacheProvider = {
+      readProjects: (projectPaths) =>
+        new Map(
+          projectPaths.flatMap((projectPath) => {
+            const entry = saved.get(projectPath);
+            return entry ? [[projectPath, entry] as const] : [];
+          })
+        ),
+      writeProjects: (entries) => {
+        for (const entry of entries) saved.set(entry.projectPath, entry);
+      },
+    };
+    const batches: string[][] = [];
+    const resolver = (entryCache = new Map<string, ProjectCacheEntry>()) =>
+      resolveProjectEntries(
+        {
+          root,
+          parsedProjects,
+          activeProjects,
+          projectCache,
+          projectEntryCache: entryCache,
+          dependencyIndex: new WorkspaceDependencyIndex(root, parsedProjects.map((item) => item.path)),
+          cacheHasher: new ProjectCacheHasher(root, new Map()),
+          runProjects: (projects) => {
+            batches.push(projects.map((item) => item.path));
+            const results = new Map<string, SerializedProjectIndex>();
+            for (const item of projects) {
+              results.set(item.path, {
+                projectPath: item.path,
+                symbols: [],
+                edges: [],
+                fileImports: [],
+                files: [],
+                warnings: [],
+                prodErrors: [],
+                modules: [],
+              });
+            }
+            return { results, workersSpawned: 2 };
+          },
+          indexProjectLocal: () => {
+            throw new Error("unexpected local fallback");
+          },
+        },
+        true
+      );
+
+    const cold = resolver();
+    expect(batches).toEqual([[first.path, second.path]]);
+    expect(cold.metrics).toMatchObject({
+      projects_total: 2,
+      projects_cached: 0,
+      projects_rebuilt: 2,
+      workers_spawned: 2,
+    });
+    expect(saved.size).toBe(2);
+
+    batches.length = 0;
+    const warm = resolver();
+    expect(batches).toEqual([]);
+    expect(warm.metrics).toMatchObject({
+      projects_total: 2,
+      projects_cached: 2,
+      projects_rebuilt: 0,
+      workers_spawned: 0,
+    });
   });
 
   it("handles unindexed link: dependencies without crashing in fingerprint()", () => {

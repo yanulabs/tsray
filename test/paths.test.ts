@@ -104,6 +104,62 @@ describe("project metadata", () => {
     ).toBe(true);
   });
 
+  it("discovers only tsconfigs owned by declared workspace packages", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-workspace-scope-"));
+    cleanup.push(root);
+    const writeProject = (relative: string, manifest: boolean, content = "export const value = 1;\n"): void => {
+      const directory = path.join(root, relative);
+      fs.mkdirSync(path.join(directory, "src"), { recursive: true });
+      if (manifest) {
+        fs.writeFileSync(
+          path.join(directory, "package.json"),
+          JSON.stringify({ name: `@scope/${relative.replace(/[\\/]/g, "-")}`, private: true })
+        );
+      }
+      fs.writeFileSync(
+        path.join(directory, "tsconfig.json"),
+        JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+      );
+      fs.writeFileSync(path.join(directory, "src", "index.ts"), content);
+    };
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "scoped-workspace", private: true })
+    );
+    fs.writeFileSync(
+      path.join(root, "pnpm-workspace.yaml"),
+      "packages:\n  - 'packages/*'\n  - 'vendor/tools/kept'\n  - '!packages/ignored'\n"
+    );
+    fs.writeFileSync(
+      path.join(root, "tsconfig.json"),
+      JSON.stringify({ files: [], references: [{ path: "./packages/app" }, { path: "./vendor/tools/kept" }] })
+    );
+    writeProject("packages/app", true);
+    writeProject("packages/app/nested", false);
+    fs.mkdirSync(path.join(root, "packages/app/config"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "packages/app/config/tsconfig.build.json"),
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["../src"] })
+    );
+    writeProject("packages/ignored", true);
+    writeProject("vendor/tools/kept", true);
+    writeProject("vendor/tools/dropped", true);
+    writeProject("nested-repo/apps/demo", true);
+
+    const project = resolveProject(root, { workspace: true });
+    const discovered = project.tsconfigPaths.map((file) =>
+      path.relative(project.root, file).replace(/\\/g, "/")
+    );
+    expect(discovered).toContain("tsconfig.json");
+    expect(discovered).toContain("packages/app/tsconfig.json");
+    expect(discovered).toContain("packages/app/nested/tsconfig.json");
+    expect(discovered).toContain("packages/app/config/tsconfig.build.json");
+    expect(discovered).toContain("vendor/tools/kept/tsconfig.json");
+    expect(discovered).not.toContain("packages/ignored/tsconfig.json");
+    expect(discovered).not.toContain("vendor/tools/dropped/tsconfig.json");
+    expect(discovered).not.toContain("nested-repo/apps/demo/tsconfig.json");
+  });
+
   it("discovers sibling tsconfig.test.json and computes test reachability for split-tsconfig repos", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-test-config-"));
     cleanup.push(root);
