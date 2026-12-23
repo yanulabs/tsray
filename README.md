@@ -14,8 +14,8 @@ compiler — including through barrel files and path aliases — so a component 
 
 ## Requirements
 
-- Node.js **>= 22.13** (built-in `node:sqlite`; no native addon). The `ExperimentalWarning`
-  on Node 22 is harmless; set `NODE_NO_WARNINGS=1` for quiet stderr.
+- Node.js **>= 22.13** (built-in `node:sqlite`; no native addon). The CLI filters Node's
+  `ExperimentalWarning` for `node:sqlite`.
 - A project with `tsconfig.json` (project references and npm/pnpm workspaces supported).
 
 ## Install
