@@ -14,6 +14,9 @@
 
 ### Fixed
 
+- CLI no longer prints Node's `ExperimentalWarning` for `node:sqlite`. Commands that do
+  not need SQLite (`version`, `help`, integration commands) no longer load it, and
+  SQLite-backed commands filter only that experimental warning.
 - Project cache input hashes now include a fingerprint of the installed TypeScript
   environment (lib files and package metadata). Reinstalling dependencies — for example
   switching between npm and pnpm layouts at identical versions — previously served stale

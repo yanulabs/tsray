@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./sqlite.js";
 import { sha256 } from "../../index/hasher.js";
 import type { DbPaths, DbRemovalPlan, PruneResult } from "./types.js";
 

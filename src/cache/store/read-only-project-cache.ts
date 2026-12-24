@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./sqlite.js";
 import type { ProjectCacheEntry, ProjectCacheProvider } from "../../index/types.js";
 import { PROJECT_CACHE_VERSION } from "../../index/types.js";
 
