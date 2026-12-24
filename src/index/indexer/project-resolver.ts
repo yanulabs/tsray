@@ -105,6 +105,33 @@ export function resolveProjectEntries(
     }
     const pending = new Set(deps.activeProjects.map((project) => project.path));
     const writes: ProjectCacheEntry[] = [];
+    const cacheKeys = new Map<string, string>();
+    const lookupKeys: string[] = [];
+    for (const project of deps.activeProjects) {
+      const key = deps.cacheHasher.projectCacheKey(project.path);
+      cacheKeys.set(project.path, key);
+      if (!deps.projectEntryCache.has(project.path)) lookupKeys.push(key);
+    }
+    const lookupKeySet = new Set(lookupKeys);
+    const persisted =
+      lookupKeys.length > 0
+        ? deps.projectCache.readProjects(lookupKeys)
+        : new Map<string, ProjectCacheEntry>();
+    const prefetched = new Map<string, SerializedProjectIndex | IndexAccumulator>();
+    const initialMisses = deps.activeProjects.filter((project) => {
+      if (deps.projectEntryCache.has(project.path)) return false;
+      return !persisted.has(cacheKeys.get(project.path)!);
+    });
+    if (initialMisses.length > 0) {
+      const results = deps.runProjects(initialMisses, fullDiagnostics);
+      metrics.workers_spawned += results.workersSpawned;
+      for (const project of initialMisses) {
+        prefetched.set(
+          project.path,
+          results.results.get(project.path) ?? deps.indexProjectLocal(project, fullDiagnostics)
+        );
+      }
+    }
 
     while (pending.size > 0) {
       const ready: Array<{ project: ParsedProject; inputHash: string }> = [];
@@ -114,11 +141,30 @@ export function resolveProjectEntries(
         const upstream = [...(projectDependencies.get(project.path) ?? [])].sort();
         if (!upstream.every((dependency) => signatures.has(dependency))) continue;
         const inputHash = deps.cacheHasher.computeProjectInputHash(project, dependencies, upstream, signatures, sourceHashes);
+        const prefetchedResult = prefetched.get(project.path);
+        if (prefetchedResult) {
+          const entry = deps.cacheHasher.createProjectCacheEntry(project.path, inputHash, prefetchedResult);
+          entries.set(project.path, entry);
+          signatures.set(project.path, entry.projectSigHash);
+          pending.delete(project.path);
+          metrics.projects_rebuilt++;
+          writes.push(entry);
+          details.push({
+            project: deps.cacheHasher.projectCacheKey(project.path),
+            status: "rebuilt",
+            files: entry.files.length,
+            diagnostics_cached: 0,
+            project_sig_hash: entry.projectSigHash,
+          });
+          resolvedThisPass = true;
+          continue;
+        }
+        const key = cacheKeys.get(project.path)!;
         let hit = deps.projectEntryCache.get(project.path);
         if (!hit || hit.inputHash !== inputHash) {
-          hit = deps.projectCache.readProjects([deps.cacheHasher.projectCacheKey(project.path)]).get(
-            deps.cacheHasher.projectCacheKey(project.path)
-          );
+          hit = lookupKeySet.has(key)
+            ? persisted.get(key)
+            : deps.projectCache.readProjects([key]).get(key);
         }
         if (hit && hit.inputHash === inputHash) {
           entries.set(project.path, hit);

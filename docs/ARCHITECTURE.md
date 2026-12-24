@@ -105,13 +105,16 @@ then:
 
 1. Reads every relevant tsconfig with `ts.readConfigFile` and
    `ts.parseJsonConfigFileContent`.
-2. Follows project references recursively and discovers workspace package configs.
+2. Follows project references recursively and discovers workspace package configs that belong
+   to packages declared by `pnpm-workspace.yaml` or `package.json#workspaces` (root configs
+   and explicit references remain included).
 3. Assigns each source file to the broadest applicable project root and creates a separate
    `LanguageService` for each owned project. Project references and workspace metadata remain
    available for cross-package type resolution.
 4. Deduplicates source files, excludes `node_modules`, declaration files, and build output.
 5. Uses custom LanguageService hosts that cache `ScriptSnapshot`s by per-file version. Full
-   multi-project indexes may distribute uncached projects across worker threads.
+   multi-project indexes batch uncached projects into a shared worker pass; cached dependents
+   are still resolved in dependency order.
 
 `notifyFilesChanged()` canonicalizes paths (important for `/var` vs `/private/var` on macOS),
 bumps versions, adds or removes files from the program, invalidates snapshots, and marks

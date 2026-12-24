@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { parse as parseYaml } from "yaml";
 import { DEFAULT_ENTRYPOINTS, DEFAULT_EXCLUDES, matchesAny } from "./glob.js";
 import type { ResolvedProject, TsrayConfig } from "../index/types.js";
 
@@ -160,15 +161,88 @@ function discoverSiblingTestConfigs(primaryTsconfigPath: string): string[] {
   return found;
 }
 
+function readWorkspacePatterns(root: string): string[] | null {
+  const pnpmWorkspace = path.join(root, "pnpm-workspace.yaml");
+  if (fs.existsSync(pnpmWorkspace)) {
+    try {
+      const parsed = parseYaml(fs.readFileSync(pnpmWorkspace, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && Array.isArray((parsed as { packages?: unknown }).packages)) {
+        const patterns = (parsed as { packages: unknown[] }).packages
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        if (patterns.length > 0) return patterns;
+      }
+    } catch {
+      // Fall through to package.json#workspaces when the YAML is unreadable.
+    }
+  }
+  const pkg = readJsonFile<{ workspaces?: unknown }>(path.join(root, "package.json"));
+  const workspaces = pkg?.workspaces;
+  if (Array.isArray(workspaces)) {
+    return workspaces.filter((entry): entry is string => typeof entry === "string");
+  }
+  if (workspaces && typeof workspaces === "object") {
+    const packages = (workspaces as { packages?: unknown }).packages;
+    if (Array.isArray(packages)) {
+      return packages.filter((entry): entry is string => typeof entry === "string");
+    }
+  }
+  return null;
+}
+
+function workspacePackageMatcher(patterns: readonly string[]): (relativeDir: string) => boolean {
+  const include: string[] = [];
+  const exclude: string[] = [];
+  for (const raw of patterns) {
+    const negated = raw.startsWith("!");
+    const pattern = (negated ? raw.slice(1) : raw)
+      .replace(/\\/g, "/")
+      .replace(/^\.\//, "")
+      .replace(/\/+$/, "");
+    if (!pattern || pattern === ".") continue;
+    (negated ? exclude : include).push(pattern);
+  }
+  return (relativeDir) => {
+    const normalized = relativeDir.replace(/\\/g, "/");
+    return matchesAny(include, normalized) && !matchesAny(exclude, normalized);
+  };
+}
+
+function isWorkspaceOwnedConfig(
+  root: string,
+  file: string,
+  belongsToPackage: (relativeDir: string) => boolean
+): boolean {
+  const rootAbs = path.resolve(root);
+  let directory = path.dirname(path.resolve(file));
+  while (true) {
+    if (fs.existsSync(path.join(directory, "package.json"))) {
+      if (directory === rootAbs) return true;
+      const relative = path.relative(rootAbs, directory);
+      if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return true;
+      return belongsToPackage(toPosix(relative));
+    }
+    if (directory === rootAbs) return true;
+    const parent = path.dirname(directory);
+    if (parent === directory) return true;
+    directory = parent;
+  }
+}
+
 function discoverWorkspaceConfigs(root: string): string[] {
   const results = ts.sys.readDirectory(
     root,
     [".json"],
-    ["**/node_modules/**", "**/dist/**", "**/build/**", "**/.next/**", "**/.turbo/**"],
+    [...DEFAULT_EXCLUDES, "**/.git/**"],
     ["**/tsconfig.json", "**/tsconfig.*.json"],
     12
   );
-  return results.filter((file) => path.basename(file).startsWith("tsconfig"));
+  const configs = results.filter((file) => path.basename(file).startsWith("tsconfig"));
+  const patterns = readWorkspacePatterns(root);
+  if (!patterns || patterns.length === 0) return configs;
+  const belongsToPackage = workspacePackageMatcher(patterns);
+  return configs.filter((file) => isWorkspaceOwnedConfig(root, file, belongsToPackage));
 }
 
 /**
