@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-24
+
 ### Changed
 
 - README trimmed from ~790 to ~225 lines: deep reference (hashing, storage internals, CSS and
