@@ -103,4 +103,80 @@ describe("report exporters", () => {
     const html = exportHtml(snapshot, store);
     expect(html).toContain("closes \\u003c/script> safely");
   });
+
+  it("shares in/out direction handling between DOT and Mermaid dependency exports", () => {
+    const { snapshot } = report();
+    const mermaidOut = exportMermaid(snapshot, { scope: "module", root: "root", direction: "out" });
+    expect(mermaidOut).toContain('["root"]');
+    expect(mermaidOut).toContain('["components"]');
+    expect(mermaidOut).toContain("-->|");
+
+    const mermaidIn = exportMermaid(snapshot, { scope: "module", root: "root", direction: "in" });
+    expect(mermaidIn).toContain('["root"]');
+    expect(mermaidIn).not.toContain('["components"]');
+    expect(mermaidIn).not.toContain("-->|");
+
+    const dotIn = exportDot(snapshot, { scope: "module", root: "root", direction: "in" });
+    expect(dotIn).toContain('"root"');
+    expect(dotIn).not.toContain('"components"');
+
+    const componentsOut = exportMermaid(snapshot, {
+      scope: "module",
+      root: "components",
+      direction: "out",
+    });
+    expect(componentsOut).toContain('["components"]');
+    expect(componentsOut).not.toContain('["root"]');
+
+    expect(exportMermaid(snapshot, { scope: "module", root: "root", direction: "callers" })).toBe(mermaidIn);
+    expect(exportMermaid(snapshot, { scope: "module", root: "root", direction: "callees" })).toBe(mermaidOut);
+  });
+
+  it("escapes Mermaid labels and preserves bracketed route paths", () => {
+    const { snapshot } = report();
+    const route = "app/users/[id]/{slug}/page.tsx";
+    const routeSnapshot: IndexSnapshot = {
+      ...snapshot,
+      files: new Map(snapshot.files),
+      fileImports: [
+        ...snapshot.fileImports,
+        {
+          fromFile: "src/App.tsx",
+          toFile: route,
+          specifier: `./${route}`,
+          line: 1,
+          fromModule: "root",
+          toModule: "routes",
+          typeOnly: false,
+          isTest: false,
+        },
+      ],
+    };
+    routeSnapshot.files.set(route, {
+      path: route,
+      module: "routes",
+      loc: 1,
+      prodLoc: 1,
+      testLoc: 0,
+      generated: false,
+      isTest: false,
+      isEntrypoint: false,
+      directive: null,
+      exports: 1,
+      imports: 0,
+    });
+
+    const fileMermaid = exportMermaid(routeSnapshot, { scope: "file", root: route });
+    expect(fileMermaid).toContain("app/users/&#91;id&#93;/&#123;slug&#125;/page.tsx");
+
+    const app = [...snapshot.symbols.values()].find((symbol) => symbol.name === "App")!;
+    const symbolSnapshot: IndexSnapshot = { ...snapshot, symbols: new Map(snapshot.symbols) };
+    symbolSnapshot.symbols.set(app.id, {
+      ...app,
+      name: 'a&b<c>"d\ne|f`g',
+    });
+    const symbolMermaid = exportMermaid(symbolSnapshot, { scope: "symbol", root: app.id, depth: 1 });
+    expect(symbolMermaid).toContain('a&amp;b&lt;c&gt;&quot;d&#10;e&#124;f&#96;g<br/>component');
+    expect(symbolMermaid).not.toContain('a&b<c>"d');
+  });
 });
