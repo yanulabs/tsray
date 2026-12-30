@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { parse as parseYaml } from "yaml";
 import type { TsrayConfig } from "../index/types.js";
+import { matchesAny } from "../util/glob.js";
 import { detectPackageManager, type PackageManager } from "../util/package-manager.js";
 import { readJsonFile, toPosix } from "../util/paths.js";
 
@@ -211,12 +213,139 @@ function localBin(root: string, name: string): string | null {
   return fs.existsSync(binary) ? binary : null;
 }
 
-function readPackage(root: string): {
+interface PackageJson {
+  name?: string;
   scripts?: Record<string, string>;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
-} {
-  return readJsonFile(path.join(root, "package.json")) ?? {};
+  workspaces?: unknown;
+}
+
+interface WorkspacePackage {
+  dir: string;
+  relativeDir: string;
+  manifest: PackageJson;
+}
+
+const WORKSPACE_IGNORED_DIRS = new Set(["node_modules", ".git"]);
+
+function readPackage(root: string): PackageJson {
+  return readJsonFile<PackageJson>(path.join(root, "package.json")) ?? {};
+}
+
+function readWorkspacePatterns(root: string, rootPackage: PackageJson): string[] {
+  const pnpmWorkspace = path.join(root, "pnpm-workspace.yaml");
+  if (fs.existsSync(pnpmWorkspace)) {
+    try {
+      const parsed = parseYaml(fs.readFileSync(pnpmWorkspace, "utf8")) as { packages?: unknown } | null;
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.packages)) {
+        const patterns = parsed.packages
+          .filter((entry): entry is string => typeof entry === "string")
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        if (patterns.length > 0) return patterns;
+      }
+    } catch {
+      // Fall through to package.json#workspaces when the YAML is unreadable.
+    }
+  }
+  const workspaces = rootPackage.workspaces;
+  if (Array.isArray(workspaces)) {
+    return workspaces.filter((entry): entry is string => typeof entry === "string");
+  }
+  if (workspaces && typeof workspaces === "object") {
+    const packages = (workspaces as { packages?: unknown }).packages;
+    if (Array.isArray(packages)) {
+      return packages.filter((entry): entry is string => typeof entry === "string");
+    }
+  }
+  return [];
+}
+
+function workspacePackageMatcher(patterns: readonly string[]): (relativeDir: string) => boolean {
+  const include: string[] = [];
+  const exclude: string[] = [];
+  for (const raw of patterns) {
+    const negated = raw.startsWith("!");
+    const pattern = (negated ? raw.slice(1) : raw)
+      .replace(/\\/g, "/")
+      .replace(/^\.\//, "")
+      .replace(/\/+$/, "");
+    if (!pattern || pattern === ".") continue;
+    (negated ? exclude : include).push(pattern);
+  }
+  return (relativeDir) => {
+    const normalized = relativeDir.replace(/\\/g, "/");
+    return matchesAny(include, normalized) && !matchesAny(exclude, normalized);
+  };
+}
+
+function findWorkspacePackage(
+  root: string,
+  packageFilter: string,
+  rootPackage: PackageJson
+): WorkspacePackage | null {
+  const rootResolved = path.resolve(root);
+  if (rootPackage.name === packageFilter) {
+    return { dir: rootResolved, relativeDir: ".", manifest: rootPackage };
+  }
+  const patterns = readWorkspacePatterns(rootResolved, rootPackage);
+  if (patterns.length === 0) return null;
+  const belongsToWorkspace = workspacePackageMatcher(patterns);
+  const normalizedFilter = packageFilter.replace(/^\.\//, "").replace(/\/+$/, "");
+  let result: WorkspacePackage | null = null;
+  const visit = (directory: string, depth: number): void => {
+    if (result || depth > 8) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (result) return;
+      if (!entry.isDirectory() || WORKSPACE_IGNORED_DIRS.has(entry.name)) continue;
+      const child = path.join(directory, entry.name);
+      const relativeDir = toPosix(path.relative(rootResolved, child));
+      const manifest = readJsonFile<PackageJson>(path.join(child, "package.json"));
+      if (
+        manifest &&
+        belongsToWorkspace(relativeDir) &&
+        (manifest.name === packageFilter || relativeDir === normalizedFilter)
+      ) {
+        result = { dir: child, relativeDir, manifest };
+        return;
+      }
+      visit(child, depth + 1);
+    }
+  };
+  visit(rootResolved, 0);
+  return result;
+}
+
+function packageConfigUnavailable(
+  pkg: string,
+  source: string
+): RunnerCommand {
+  return {
+    available: false,
+    command: null,
+    source,
+    hint: `Cannot apply package filter ${JSON.stringify(pkg)} to ${source}: explicit runner commands are not workspace-scoped. Remove the package filter or configure a package script.`,
+  };
+}
+
+function packageFallbackUnavailable(
+  kind: "test" | "typecheck" | "lint",
+  pkg: string,
+  target: WorkspacePackage | null,
+  scriptNames: readonly string[]
+): RunnerCommand {
+  const scriptList = scriptNames.map((name) => `scripts.${name}`).join(" / ");
+  const hint = target
+    ? `Workspace package ${pkg} (${target.relativeDir}) does not define ${scriptList}; refusing to run the root ${kind} fallback for a package-scoped request. Add the package script or remove the package filter.`
+    : `Workspace package ${pkg} was not found with ${scriptList}; refusing to run the root ${kind} fallback for a package-scoped request. Add the workspace package script or remove the package filter.`;
+  return { available: false, command: null, source: "none", hint };
 }
 
 export function detectTestRunner(
@@ -224,14 +353,17 @@ export function detectTestRunner(
   config: TsrayConfig,
   scope: RunnerScope = {}
 ): RunnerCommand {
-  const pkg = readPackage(root);
-  const scripts = pkg.scripts ?? {};
-  const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+  const rootPackage = readPackage(root);
   const manager = detectPackageManager(root);
   const files = sanitizeRunnerFiles(root, scope.files);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
+  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
+  const pkg = target?.manifest ?? rootPackage;
+  const scripts = pkg.scripts ?? {};
+  const deps = { ...(rootPackage.dependencies ?? {}), ...(rootPackage.devDependencies ?? {}) };
 
   if (config.runner.test) {
+    if (pkgFilter) return packageConfigUnavailable(pkgFilter, "tsray.json runner.test");
     return {
       available: true,
       command: appendFileArgs(config.runner.test, files, false),
@@ -253,6 +385,10 @@ export function detectTestRunner(
       command: appendFileArgs(base, files, manager === "npm"),
       source: "package.json#scripts.test",
     };
+  }
+
+  if (pkgFilter) {
+    return packageFallbackUnavailable("test", pkgFilter, target, ["test"]);
   }
 
   if (deps.vitest) {
@@ -309,11 +445,13 @@ export function detectTypecheckRunner(
   config: TsrayConfig,
   scope: Pick<RunnerScope, "pkg"> = {}
 ): RunnerCommand {
-  const pkg = readPackage(root);
-  const scripts = pkg.scripts ?? {};
+  const rootPackage = readPackage(root);
   const manager = detectPackageManager(root);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
+  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
+  const scripts = (target?.manifest ?? rootPackage).scripts ?? {};
   if (config.runner.typecheck) {
+    if (pkgFilter) return packageConfigUnavailable(pkgFilter, "tsray.json runner.typecheck");
     return { available: true, command: config.runner.typecheck, source: "tsray.json runner.typecheck" };
   }
   const script = scripts.typecheck ? "typecheck" : scripts["type-check"] ? "type-check" : null;
@@ -323,6 +461,9 @@ export function detectTypecheckRunner(
       command: scriptCommand(manager, script, pkgFilter),
       source: `package.json#scripts.${script}`,
     };
+  }
+  if (pkgFilter) {
+    return packageFallbackUnavailable("typecheck", pkgFilter, target, ["typecheck", "type-check"]);
   }
   const bin = localBin(root, "tsc");
   if (bin) return { available: true, command: `${quote(bin)} --noEmit`, source: "local tsc" };
@@ -339,12 +480,14 @@ export function detectLintRunner(
   config: TsrayConfig,
   scope: RunnerScope = {}
 ): RunnerCommand {
-  const pkg = readPackage(root);
-  const scripts = pkg.scripts ?? {};
+  const rootPackage = readPackage(root);
   const manager = detectPackageManager(root);
   const files = sanitizeRunnerFiles(root, scope.files);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
+  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
+  const scripts = (target?.manifest ?? rootPackage).scripts ?? {};
   if (config.runner.lint) {
+    if (pkgFilter) return packageConfigUnavailable(pkgFilter, "tsray.json runner.lint");
     return {
       available: true,
       command: appendFileArgs(config.runner.lint, files, false),
@@ -357,6 +500,9 @@ export function detectLintRunner(
       command: appendFileArgs(scriptCommand(manager, "lint", pkgFilter), files, manager === "npm"),
       source: "package.json#scripts.lint",
     };
+  }
+  if (pkgFilter) {
+    return packageFallbackUnavailable("lint", pkgFilter, target, ["lint"]);
   }
   if (
     fs.existsSync(path.join(root, "biome.json")) ||

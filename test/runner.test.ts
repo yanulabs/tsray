@@ -20,6 +20,20 @@ function temporaryPackage(packageJson: Record<string, unknown>): string {
   return directory;
 }
 
+function temporaryWorkspace(files: Record<string, unknown>): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-runner-workspace-"));
+  cleanup.push(directory);
+  for (const [relative, contents] of Object.entries(files)) {
+    const target = path.join(directory, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(
+      target,
+      typeof contents === "string" ? contents : JSON.stringify(contents)
+    );
+  }
+  return directory;
+}
+
 describe("tool runner detection", () => {
   it("reports unavailable runners without crashing", () => {
     const config = loadConfig(fixture);
@@ -101,6 +115,116 @@ describe("tool runner detection", () => {
     expect(result.stdout.startsWith("HEAD")).toBe(true);
     expect(result.stdout.endsWith("TAIL")).toBe(true);
     expect(result.stdout.length).toBeLessThan(250008);
+  });
+
+  it("routes package-scoped runners through workspace package scripts", () => {
+    const root = temporaryWorkspace({
+      "package.json": { name: "acme-root", private: true },
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      "packages/web/package.json": {
+        name: "@acme/web",
+        scripts: { test: "vitest", typecheck: "tsc --noEmit", lint: "eslint ." },
+      },
+      "packages/api/package.json": { name: "@acme/api", scripts: { test: "jest" } },
+    });
+    const config = loadConfig(root);
+
+    expect(detectTestRunner(root, config, { pkg: "@acme/web" })).toMatchObject({
+      available: true,
+      command: "pnpm --filter @acme/web run test --run",
+      source: "package.json#scripts.test",
+    });
+    expect(detectTestRunner(root, config, { pkg: "@acme/api" }).command).toBe(
+      "pnpm --filter @acme/api run test --ci --watchAll=false"
+    );
+    expect(detectTypecheckRunner(root, config, { pkg: "@acme/web" }).command).toBe(
+      "pnpm --filter @acme/web run typecheck"
+    );
+    expect(
+      detectLintRunner(root, config, { pkg: "@acme/web", files: ["src/App.tsx"] }).command
+    ).toBe("pnpm --filter @acme/web run lint src/App.tsx");
+  });
+
+  it("uses the target package script flags instead of root script flags", () => {
+    const root = temporaryWorkspace({
+      "package.json": {
+        name: "root",
+        workspaces: ["packages/*"],
+        scripts: { test: "vitest" },
+      },
+      "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+      "packages/web/package.json": { name: "@acme/web", scripts: { test: "jest" } },
+    });
+    const config = loadConfig(root);
+    expect(detectTestRunner(root, config, { pkg: "@acme/web" }).command).toBe(
+      "pnpm --filter @acme/web run test --ci --watchAll=false"
+    );
+  });
+
+  it("refuses root fallback commands when a package filter cannot be scoped", () => {
+    const root = temporaryWorkspace({
+      "package.json": {
+        name: "root",
+        workspaces: ["packages/*"],
+        devDependencies: { vitest: "^5.0.0", jest: "^30.0.0" },
+      },
+      "vitest.config.ts": "export default {};\n",
+      "eslint.config.js": "export default [];\n",
+      "node_modules/.bin/vitest": "#!/bin/sh\nexit 0\n",
+      "node_modules/.bin/jest": "#!/bin/sh\nexit 0\n",
+      "node_modules/.bin/tsc": "#!/bin/sh\nexit 0\n",
+      "node_modules/.bin/eslint": "#!/bin/sh\nexit 0\n",
+      "packages/web/package.json": { name: "@acme/web" },
+    });
+    const config = loadConfig(root);
+
+    expect(detectTestRunner(root, config).available).toBe(true);
+    expect(detectTypecheckRunner(root, config).available).toBe(true);
+    expect(detectLintRunner(root, config).available).toBe(true);
+
+    const scopedTest = detectTestRunner(root, config, { pkg: "@acme/web" });
+    expect(scopedTest).toMatchObject({ available: false, command: null, source: "none" });
+    expect(scopedTest.hint).toMatch(/refusing to run the root test fallback/);
+    expect(scopedTest.hint).toMatch(/@acme\/web/);
+
+    const scopedTypecheck = detectTypecheckRunner(root, config, { pkg: "@acme/web" });
+    expect(scopedTypecheck).toMatchObject({ available: false, command: null });
+    expect(scopedTypecheck.hint).toMatch(/refusing to run the root typecheck fallback/);
+
+    const scopedLint = detectLintRunner(root, config, { pkg: "@acme/web" });
+    expect(scopedLint).toMatchObject({ available: false, command: null });
+    expect(scopedLint.hint).toMatch(/refusing to run the root lint fallback/);
+
+    expect(detectTestRunner(root, config, { pkg: "@acme/missing" }).available).toBe(false);
+  });
+
+  it("refuses explicit tsray.json runner commands combined with a package filter", () => {
+    const root = temporaryWorkspace({
+      "package.json": { name: "root", workspaces: ["packages/*"] },
+      "tsray.json": {
+        runner: {
+          test: "node --test",
+          typecheck: "tsc -p tsconfig.json",
+          lint: "biome check .",
+        },
+      },
+      "packages/web/package.json": { name: "@acme/web" },
+    });
+    const config = loadConfig(root);
+
+    expect(detectTestRunner(root, config).command).toBe("node --test");
+    expect(detectTypecheckRunner(root, config).command).toBe("tsc -p tsconfig.json");
+    expect(detectLintRunner(root, config).command).toBe("biome check .");
+
+    for (const runner of [
+      detectTestRunner(root, config, { pkg: "@acme/web" }),
+      detectTypecheckRunner(root, config, { pkg: "@acme/web" }),
+      detectLintRunner(root, config, { pkg: "@acme/web" }),
+    ]) {
+      expect(runner).toMatchObject({ available: false, command: null });
+      expect(runner.hint).toMatch(/Cannot apply package filter "@acme\/web"/);
+    }
   });
 
   it("avoids duplicate --run flags for vitest run and supports scoped files and workspace packages", () => {
