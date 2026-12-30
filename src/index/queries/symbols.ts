@@ -106,12 +106,10 @@ export function getReferences(
       is_test: source?.isTest ?? isTestPath(edge.file),
       ...(edge.via ? { via: edge.via } : {}),
     });
-    if (references.length >= limit) break;
   }
 
-  return references.sort(
-    (a, b) => a.file.localeCompare(b.file) || a.line - b.line
-  );
+  references.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  return references.slice(0, limit);
 }
 
 export function getFunctionBody(

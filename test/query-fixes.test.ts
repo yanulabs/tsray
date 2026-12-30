@@ -7,6 +7,7 @@ import {
   getDeadCode,
   getHotspots,
   getModuleOverview,
+  getReferences,
 } from "../src/index/queries.js";
 import type {
   EdgeRecord,
@@ -301,6 +302,31 @@ export function makeImpl(): Impl {
     );
     const overview = getModuleOverview(snapshot, "small");
     expect(overview.hotspots.map((hotspot) => hotspot.id)).toEqual([small.id]);
+  });
+
+  it("sorts references before applying the limit", () => {
+    const target = makeSymbol({
+      id: "sym:src/target.ts#target",
+      name: "target",
+      file: "src/target.ts",
+    });
+    const z = makeSymbol({ id: "sym:src/z.ts#z", name: "z", file: "src/z.ts" });
+    const m = makeSymbol({ id: "sym:src/m.ts#m", name: "m", file: "src/m.ts" });
+    const a = makeSymbol({ id: "sym:src/a.ts#a", name: "a", file: "src/a.ts" });
+    const snapshot = makeSnapshot({
+      symbols: [target, z, m, a],
+      edges: [
+        { fromId: z.id, toId: target.id, kind: "calls", file: "src/z.ts", line: 10 },
+        { fromId: m.id, toId: target.id, kind: "calls", file: "src/m.ts", line: 5 },
+        { fromId: a.id, toId: target.id, kind: "calls", file: "src/a.ts", line: 20 },
+        { fromId: a.id, toId: target.id, kind: "calls", file: "src/a.ts", line: 2 },
+      ],
+    });
+    const references = getReferences(snapshot, target.id, { limit: 2 });
+    expect(references.map((reference) => `${reference.file}:${reference.line}`)).toEqual([
+      "src/a.ts:2",
+      "src/a.ts:20",
+    ]);
   });
 
 });
