@@ -3,7 +3,18 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
-import { getDeadCode, getHotspots } from "../src/index/queries.js";
+import {
+  getDeadCode,
+  getHotspots,
+  getModuleOverview,
+} from "../src/index/queries.js";
+import type {
+  EdgeRecord,
+  FileImportEdge,
+  FileRecord,
+  IndexSnapshot,
+  SymbolRecord,
+} from "../src/index/types.js";
 
 const cleanup: string[] = [];
 
@@ -12,6 +23,85 @@ afterAll(() => {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 });
+
+function makeSymbol(
+  overrides: Partial<SymbolRecord> & Pick<SymbolRecord, "id" | "name" | "file">
+): SymbolRecord {
+  return {
+    kind: "function",
+    module: "mod",
+    line: 1,
+    endLine: 1,
+    loc: 1,
+    members: 0,
+    parentId: null,
+    exported: false,
+    defaultExport: false,
+    isTest: false,
+    isGenerated: false,
+    isEntrypoint: false,
+    directive: null,
+    complexity: 1,
+    propsType: null,
+    signature: "",
+    doc: "",
+    sigHash: "",
+    selfHash: "",
+    depHash: "",
+    contentHash: "",
+    eligible: true,
+    sourcePreview: "",
+    ...overrides,
+  };
+}
+
+function makeFile(filePath: string, overrides: Partial<FileRecord> = {}): FileRecord {
+  return {
+    path: filePath,
+    module: overrides.module ?? "mod",
+    loc: 1,
+    prodLoc: 1,
+    testLoc: 0,
+    generated: false,
+    isTest: false,
+    isEntrypoint: false,
+    directive: null,
+    exports: 0,
+    imports: 0,
+    ...overrides,
+  };
+}
+
+function makeSnapshot(input: {
+  root?: string;
+  symbols?: SymbolRecord[];
+  edges?: EdgeRecord[];
+  files?: FileRecord[];
+  fileImports?: FileImportEdge[];
+  modules?: string[];
+}): IndexSnapshot {
+  const files = input.files ?? [];
+  const symbols = input.symbols ?? [];
+  return {
+    root: input.root ?? "/nonexistent/tsray-query-fixes",
+    projectId: "query-fixes",
+    tsconfigPath: "tsconfig.json",
+    tsconfigPaths: [],
+    projectConfigs: [],
+    typescriptVersion: "test",
+    indexedAt: "1970-01-01T00:00:00.000Z",
+    durationMs: 0,
+    symbols: new Map(symbols.map((symbol) => [symbol.id, symbol])),
+    edges: input.edges ?? [],
+    files: new Map(files.map((file) => [file.path, file])),
+    fileImports: input.fileImports ?? [],
+    moduleCycles: [],
+    warnings: [],
+    prodErrors: [],
+    filesCount: files.length,
+    modules: input.modules ?? [...new Set(files.map((file) => file.module))],
+  };
+}
 
 function createProject(files: Record<string, string>): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-query-fixes-"));
@@ -175,6 +265,42 @@ export function makeImpl(): Impl {
     expect(lateMethod).toBeDefined();
     const dead = getDeadCode(snapshot, true);
     expect(dead.some((symbol) => symbol.id === lateMethod.id)).toBe(false);
+  });
+
+  it("filters module hotspots by module before slicing", () => {
+    const symbols: SymbolRecord[] = [];
+    for (let index = 0; index < 1000; index++) {
+      symbols.push(
+        makeSymbol({
+          id: `sym:src/big.ts#f${index}`,
+          name: `f${index}`,
+          file: "src/big.ts",
+          module: "big",
+          complexity: 10,
+        })
+      );
+    }
+    const small = makeSymbol({
+      id: "sym:src/small.ts#tiny",
+      name: "tiny",
+      file: "src/small.ts",
+      module: "small",
+      complexity: 1,
+    });
+    symbols.push(small);
+    const snapshot = makeSnapshot({
+      symbols,
+      files: [
+        makeFile("src/big.ts", { module: "big" }),
+        makeFile("src/small.ts", { module: "small" }),
+      ],
+      modules: ["big", "small"],
+    });
+    expect(getHotspots(snapshot, 1000).some((hotspot) => hotspot.module === "small")).toBe(
+      false
+    );
+    const overview = getModuleOverview(snapshot, "small");
+    expect(overview.hotspots.map((hotspot) => hotspot.id)).toEqual([small.id]);
   });
 
 });

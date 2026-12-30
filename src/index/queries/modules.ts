@@ -40,9 +40,7 @@ export function getModuleOverview(
   const dependencies = graph.moduleEdges.filter(
     (edge) => edge.from === moduleName || edge.to === moduleName
   );
-  const hotspots = getHotspots(snapshot, 1000)
-    .filter((hotspot) => hotspot.module === moduleName)
-    .slice(0, 20);
+  const hotspots = getHotspots(snapshot, 20, { module: moduleName });
   const files = [...snapshot.files.values()]
     .filter((file) => file.module === moduleName)
     .map((file) => ({

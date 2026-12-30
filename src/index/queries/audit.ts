@@ -3,12 +3,17 @@ import path from "node:path";
 import type { HotspotRecord, IndexSnapshot, SymbolRecord } from "../types.js";
 import { graphOf } from "./graph-index.js";
 
-export function getHotspots(snapshot: IndexSnapshot, limit = 25): HotspotRecord[] {
+export function getHotspots(
+  snapshot: IndexSnapshot,
+  limit = 25,
+  options: { module?: string } = {}
+): HotspotRecord[] {
   const graph = graphOf(snapshot);
   const records: HotspotRecord[] = [];
 
   for (const symbol of snapshot.symbols.values()) {
     if (!symbol.eligible) continue;
+    if (options.module !== undefined && symbol.module !== options.module) continue;
     if (!["component", "hook", "function", "method"].includes(symbol.kind)) {
       continue;
     }
