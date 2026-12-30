@@ -40,6 +40,7 @@
     "licenses"
   ],
   "scripts": {
+    "bench": "node scripts/bench.mjs",
     "build": "tsc -p tsconfig.json && node scripts/postbuild.mjs",
     "build:web": "npm --prefix web run build && node scripts/embed-report.mjs",
     "build:bin": "bun build ./src/cli/index.ts --compile --outfile ./bin/tsray",

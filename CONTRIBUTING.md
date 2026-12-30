@@ -33,6 +33,8 @@ The fixture at `test/fixtures/react-app` is intentionally excluded from lint/typ
 a controlled TypeScript project with a local JSX shim.
 
 Run `npm run test:coverage` for the V8 coverage report and CI floor.
+To compare startup and cold/warm indexing against a base ref, run `npm run bench`
+(see [docs/BENCHMARK.md](docs/BENCHMARK.md)).
 
 ## Design rules
 
