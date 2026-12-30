@@ -6,7 +6,7 @@ import type {
   ModuleSummary,
 } from "../types.js";
 import { getHotspots } from "./audit.js";
-import { graphOf } from "./graph-index.js";
+import { graphOf, isTestPath } from "./graph-index.js";
 
 export function getModuleSummaries(snapshot: IndexSnapshot): ModuleSummary[] {
   return [...graphOf(snapshot).modules.values()].sort(
@@ -53,6 +53,71 @@ export function getModuleOverview(
   return { module, dependencies, hotspots, files };
 }
 
+function buildAdjacency(
+  edges: ReadonlyArray<{ from: string; to: string }>
+): {
+  outgoing: Map<string, Set<string>>;
+  incoming: Map<string, Set<string>>;
+} {
+  const outgoing = new Map<string, Set<string>>();
+  const incoming = new Map<string, Set<string>>();
+  for (const edge of edges) {
+    let out = outgoing.get(edge.from);
+    if (!out) {
+      out = new Set<string>();
+      outgoing.set(edge.from, out);
+    }
+    out.add(edge.to);
+    let inc = incoming.get(edge.to);
+    if (!inc) {
+      inc = new Set<string>();
+      incoming.set(edge.to, inc);
+    }
+    inc.add(edge.from);
+  }
+  return { outgoing, incoming };
+}
+
+function selectReachable(options: {
+  root?: string;
+  depth: number;
+  direction: "out" | "in" | "both";
+  all: Iterable<string>;
+  hasNode: (id: string) => boolean;
+  outgoing: ReadonlyMap<string, Set<string>>;
+  incoming: ReadonlyMap<string, Set<string>>;
+}): Set<string> {
+  const selected = new Set<string>();
+  if (options.root) {
+    if (!options.hasNode(options.root)) return selected;
+    selected.add(options.root);
+    let frontier = [options.root];
+    for (let level = 0; level < options.depth && frontier.length > 0; level++) {
+      const next: string[] = [];
+      for (const current of frontier) {
+        if (options.direction !== "in") {
+          for (const other of options.outgoing.get(current) ?? []) {
+            if (selected.has(other)) continue;
+            selected.add(other);
+            next.push(other);
+          }
+        }
+        if (options.direction !== "out") {
+          for (const other of options.incoming.get(current) ?? []) {
+            if (selected.has(other)) continue;
+            selected.add(other);
+            next.push(other);
+          }
+        }
+      }
+      frontier = next;
+    }
+  } else {
+    for (const id of options.all) selected.add(id);
+  }
+  return selected;
+}
+
 export function getDependencyGraph(
   snapshot: IndexSnapshot,
   options: {
@@ -82,53 +147,62 @@ export function getDependencyGraph(
   const direction = options.direction ?? "both";
 
   if (scope === "file") {
-    const fileEdges = snapshot.fileImports.filter((edge) => !edge.isTest);
-    const adjacency = new Map<string, Set<string>>();
-    for (const edge of fileEdges) {
-      if (!adjacency.has(edge.fromFile)) adjacency.set(edge.fromFile, new Set());
-      adjacency.get(edge.fromFile)!.add(edge.toFile);
-      if (!adjacency.has(edge.toFile)) adjacency.set(edge.toFile, new Set());
-    }
-    const selected = new Set<string>();
-    if (options.root) {
-      let frontier = [options.root];
-      selected.add(options.root);
-      for (let level = 0; level < depth; level++) {
-        const next: string[] = [];
-        for (const current of frontier) {
-          const outgoing = direction !== "in" ? adjacency.get(current) ?? [] : [];
-          const incoming =
-            direction !== "out"
-              ? fileEdges
-                  .filter((edge) => edge.toFile === current)
-                  .map((edge) => edge.fromFile)
-              : [];
-          for (const other of [...outgoing, ...incoming]) {
-            if (!selected.has(other)) {
-              selected.add(other);
-              next.push(other);
-            }
-          }
-        }
-        frontier = next;
+    const isTestFile = (file: string): boolean =>
+      snapshot.files.get(file)?.isTest ?? isTestPath(file);
+    const isKnownFile = (file: string): boolean =>
+      snapshot.files.has(file) && !isTestFile(file);
+    const aggregated = new Map<string, { from: string; to: string; weight: number }>();
+    for (const edge of snapshot.fileImports) {
+      if (edge.isTest || isTestFile(edge.fromFile) || isTestFile(edge.toFile)) {
+        continue;
       }
-    } else {
-      for (const file of snapshot.files.keys()) selected.add(file);
+      const key = `${edge.fromFile}\u0000${edge.toFile}`;
+      const existing = aggregated.get(key);
+      if (existing) {
+        existing.weight++;
+      } else {
+        aggregated.set(key, {
+          from: edge.fromFile,
+          to: edge.toFile,
+          weight: 1,
+        });
+      }
     }
+    const fileEdges = [...aggregated.values()];
+    const { outgoing, incoming } = buildAdjacency(fileEdges);
+    const fanIn = new Map<string, number>();
+    const fanOut = new Map<string, number>();
+    for (const edge of fileEdges) {
+      fanOut.set(edge.from, (fanOut.get(edge.from) ?? 0) + 1);
+      fanIn.set(edge.to, (fanIn.get(edge.to) ?? 0) + 1);
+    }
+    const knownFiles: string[] = [];
+    for (const file of snapshot.files.values()) {
+      if (!isTestFile(file.path)) knownFiles.push(file.path);
+    }
+    const selected = selectReachable({
+      root: options.root,
+      depth,
+      direction,
+      all: knownFiles,
+      hasNode: isKnownFile,
+      outgoing,
+      incoming,
+    });
     const nodes = [...selected].map((file) => {
       const record = snapshot.files.get(file);
       return {
         id: file,
         label: file,
         module: record?.module ?? "unknown",
-        fan_in: fileEdges.filter((edge) => edge.toFile === file).length,
-        fan_out: fileEdges.filter((edge) => edge.fromFile === file).length,
+        fan_in: fanIn.get(file) ?? 0,
+        fan_out: fanOut.get(file) ?? 0,
         loc: record?.loc ?? 0,
       };
     });
-    const edges = fileEdges
-      .filter((edge) => selected.has(edge.fromFile) && selected.has(edge.toFile))
-      .map((edge) => ({ from: edge.fromFile, to: edge.toFile, weight: 1 }));
+    const edges = fileEdges.filter(
+      (edge) => selected.has(edge.from) && selected.has(edge.to)
+    );
     return {
       scope,
       nodes,
@@ -143,41 +217,18 @@ export function getDependencyGraph(
     };
   }
 
-  const moduleEdges = getModuleEdges(snapshot);
-  const adjacency = new Map<string, Set<string>>();
-  for (const edge of moduleEdges) {
-    if (!adjacency.has(edge.from)) adjacency.set(edge.from, new Set());
-    adjacency.get(edge.from)!.add(edge.to);
-    if (!adjacency.has(edge.to)) adjacency.set(edge.to, new Set());
-  }
-  const selected = new Set<string>();
-  if (options.root) {
-    let frontier = [options.root];
-    selected.add(options.root);
-    for (let level = 0; level < depth; level++) {
-      const next: string[] = [];
-      for (const current of frontier) {
-        const outgoing = direction !== "in" ? adjacency.get(current) ?? [] : [];
-        const incoming =
-          direction !== "out"
-            ? moduleEdges
-                .filter((edge) => edge.to === current)
-                .map((edge) => edge.from)
-            : [];
-        for (const other of [...outgoing, ...incoming]) {
-          if (!selected.has(other)) {
-            selected.add(other);
-            next.push(other);
-          }
-        }
-      }
-      frontier = next;
-    }
-  } else {
-    for (const module of snapshot.modules) selected.add(module);
-  }
-
   const summaries = graphOf(snapshot).modules;
+  const moduleEdges = getModuleEdges(snapshot);
+  const { outgoing, incoming } = buildAdjacency(moduleEdges);
+  const selected = selectReachable({
+    root: options.root,
+    depth,
+    direction,
+    all: snapshot.modules,
+    hasNode: (module) => summaries.has(module),
+    outgoing,
+    incoming,
+  });
   const nodes = [...selected].map((module) => {
     const summary = summaries.get(module);
     return {

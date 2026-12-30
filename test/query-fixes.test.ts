@@ -4,7 +4,10 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import {
+  getCallGraph,
+  getComponentTree,
   getDeadCode,
+  getDependencyGraph,
   getHotspots,
   getModuleOverview,
   getReferences,
@@ -130,6 +133,18 @@ function createProject(files: Record<string, string>): string {
     fs.writeFileSync(file, content);
   }
   return root;
+}
+
+function importEdge(overrides: Partial<FileImportEdge> & Pick<FileImportEdge, "fromFile" | "toFile">): FileImportEdge {
+  return {
+    specifier: "./other",
+    line: 1,
+    fromModule: "mod",
+    toModule: "mod",
+    typeOnly: false,
+    isTest: false,
+    ...overrides,
+  };
 }
 
 describe("query-layer fixes (#79, #80)", () => {
@@ -327,6 +342,126 @@ export function makeImpl(): Impl {
       "src/a.ts:2",
       "src/a.ts:20",
     ]);
+  });
+
+  it("tracks visited call-graph nodes across levels and caps component trees", () => {
+    const a = makeSymbol({ id: "sym:src/graph.ts#A", name: "A", file: "src/graph.ts" });
+    const b = makeSymbol({ id: "sym:src/graph.ts#B", name: "B", file: "src/graph.ts" });
+    const c = makeSymbol({ id: "sym:src/graph.ts#C", name: "C", file: "src/graph.ts" });
+    const cycle = makeSnapshot({
+      symbols: [a, b, c],
+      edges: [
+        { fromId: a.id, toId: b.id, kind: "calls", file: "src/graph.ts", line: 1 },
+        { fromId: b.id, toId: c.id, kind: "calls", file: "src/graph.ts", line: 2 },
+        { fromId: c.id, toId: a.id, kind: "calls", file: "src/graph.ts", line: 3 },
+      ],
+    });
+    const callGraph = getCallGraph(cycle, a.id, { depth: 6 });
+    expect(callGraph.nodes.map((node) => node.id).sort()).toEqual(
+      [a.id, b.id, c.id].sort()
+    );
+    expect(callGraph.edges).toHaveLength(3);
+    expect(callGraph.truncated).toBe(false);
+
+    const root = makeSymbol({
+      id: "sym:src/tree.ts#Root",
+      name: "Root",
+      file: "src/tree.ts",
+      kind: "component",
+    });
+    const children = Array.from({ length: 2100 }, (_, index) =>
+      makeSymbol({
+        id: `sym:src/tree.ts#Child${index}`,
+        name: `Child${index}`,
+        file: "src/tree.ts",
+        kind: "component",
+        line: index + 2,
+      })
+    );
+    const tree = makeSnapshot({
+      symbols: [root, ...children],
+      edges: children.map((child, index) => ({
+        fromId: root.id,
+        toId: child.id,
+        kind: "renders" as const,
+        file: "src/tree.ts",
+        line: index + 2,
+      })),
+    });
+    const componentTree = getComponentTree(tree, root.id, { depth: 1 });
+    expect(componentTree.nodes).toHaveLength(2000);
+    expect(componentTree.truncated).toBe(true);
+  });
+
+  it("aggregates file dependency edges, excludes tests, and handles unknown roots", () => {
+    const snapshot = makeSnapshot({
+      files: [
+        makeFile("src/a.ts", { module: "a" }),
+        makeFile("src/b.ts", { module: "b" }),
+        makeFile("src/a.test.ts", { module: "a", isTest: true }),
+      ],
+      modules: ["a", "b"],
+      fileImports: [
+        importEdge({
+          fromFile: "src/a.ts",
+          toFile: "src/b.ts",
+          line: 1,
+          fromModule: "a",
+          toModule: "b",
+        }),
+        importEdge({
+          fromFile: "src/a.ts",
+          toFile: "src/b.ts",
+          line: 2,
+          fromModule: "a",
+          toModule: "b",
+        }),
+        importEdge({
+          fromFile: "src/b.ts",
+          toFile: "src/a.ts",
+          line: 1,
+          fromModule: "b",
+          toModule: "a",
+        }),
+        importEdge({
+          fromFile: "src/a.test.ts",
+          toFile: "src/a.ts",
+          fromModule: "a",
+          toModule: "a",
+          isTest: true,
+        }),
+      ],
+    });
+    const fileGraph = getDependencyGraph(snapshot, { scope: "file" });
+    expect(fileGraph.nodes.map((node) => node.id).sort()).toEqual([
+      "src/a.ts",
+      "src/b.ts",
+    ]);
+    expect(fileGraph.edges).toEqual([
+      { from: "src/a.ts", to: "src/b.ts", weight: 2 },
+      { from: "src/b.ts", to: "src/a.ts", weight: 1 },
+    ]);
+    expect(fileGraph.nodes.find((node) => node.id === "src/a.ts")).toMatchObject({
+      module: "a",
+      fan_in: 1,
+      fan_out: 1,
+    });
+
+    const missingFileRoot = getDependencyGraph(snapshot, {
+      scope: "file",
+      root: "src/missing.ts",
+    });
+    expect(missingFileRoot).toEqual({
+      scope: "file",
+      nodes: [],
+      edges: [],
+      rank: [],
+    });
+    const missingModuleRoot = getDependencyGraph(snapshot, {
+      root: "missing-module",
+    });
+    expect(missingModuleRoot.nodes).toEqual([]);
+    expect(missingModuleRoot.edges).toEqual([]);
   });
 
 });
