@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
-import { getHotspots } from "../src/index/queries.js";
+import { getDeadCode, getHotspots } from "../src/index/queries.js";
 
 const cleanup: string[] = [];
 
@@ -94,6 +94,87 @@ export function placeholder(): number {
       Number((unusedHelper.complexity * 1.8).toFixed(2))
     );
     expect(computeHotspot.testReachable).toBe(true);
+  });
+
+  it("keeps grandparent class overrides alive in dead-code analysis", () => {
+    const root = createProject({
+      "src/classes.ts": `export class Base {
+  overrideMe(): number {
+    return 1;
+  }
+}
+
+export class Mid extends Base {}
+
+export class Leaf extends Mid {
+  overrideMe(): number {
+    return 2;
+  }
+}
+`,
+      "src/index.ts": `import { Leaf } from "./classes";
+
+export function makeLeaf(): Leaf {
+  return new Leaf();
+}
+`,
+    });
+    const snapshot = new TsReactIndexer(root, { parallel: false }).buildIndex({
+      fullDiagnostics: true,
+    });
+    const leaf = [...snapshot.symbols.values()].find((symbol) => symbol.name === "Leaf")!;
+    const leafOverride = [...snapshot.symbols.values()].find(
+      (symbol) => symbol.parentId === leaf.id && symbol.name === "overrideMe"
+    )!;
+    expect(leafOverride).toBeDefined();
+    const dead = getDeadCode(snapshot, true);
+    expect(dead.some((symbol) => symbol.id === leafOverride.id)).toBe(false);
+  });
+
+  it("reads full interface source for members beyond the truncated preview", () => {
+    const fieldCount = 260;
+    const interfaceFields = Array.from(
+      { length: fieldCount },
+      (_, index) => `  field${String(index).padStart(3, "0")}: string;`
+    ).join("\n");
+    const classFields = Array.from(
+      { length: fieldCount },
+      (_, index) => `  field${String(index).padStart(3, "0")} = "";`
+    ).join("\n");
+    const root = createProject({
+      "src/huge.ts": `export interface Huge {
+${interfaceFields}
+  lateMethod(): string;
+}
+
+export class Impl implements Huge {
+${classFields}
+  lateMethod(): string {
+    return "ok";
+  }
+}
+`,
+      "src/index.ts": `import { Impl } from "./huge";
+
+export function makeImpl(): Impl {
+  return new Impl();
+}
+`,
+    });
+    const snapshot = new TsReactIndexer(root, { parallel: false }).buildIndex({
+      fullDiagnostics: true,
+    });
+    const huge = [...snapshot.symbols.values()].find((symbol) => symbol.name === "Huge")!;
+    const implSymbol = [...snapshot.symbols.values()].find(
+      (symbol) => symbol.name === "Impl"
+    )!;
+    const lateMethod = [...snapshot.symbols.values()].find(
+      (symbol) => symbol.parentId === implSymbol.id && symbol.name === "lateMethod"
+    )!;
+    expect(huge.sourcePreview).not.toContain("lateMethod");
+    expect(lateMethod).toBeDefined();
+    const dead = getDeadCode(snapshot, true);
+    expect(dead.some((symbol) => symbol.id === lateMethod.id)).toBe(false);
   });
 
 });
