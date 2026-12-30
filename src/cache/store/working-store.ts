@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { initWorkingSchema } from "./schema.js";
 import { readProjectCacheRows } from "./project-cache-rows.js";
+import { runInTransaction } from "./transaction.js";
 import type {
   CachedSymbolSignature,
   DiagnosticCacheProvider,
@@ -27,20 +28,11 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
       INSERT OR REPLACE INTO project_cache (project_path, input_hash, project_sig_hash, payload_json)
       VALUES (?, ?, ?, ?)
     `);
-    this.workingDb.exec("BEGIN IMMEDIATE");
-    try {
+    runInTransaction(this.workingDb, () => {
       for (const entry of entries) {
         statement.run(entry.projectPath, entry.inputHash, entry.projectSigHash, JSON.stringify(entry));
       }
-      this.workingDb.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.workingDb.exec("ROLLBACK");
-      } catch {
-        // The transaction may already be closed by SQLite.
-      }
-      throw error;
-    }
+    });
   }
 
   readDiagnostics(projectKey: string, epoch: string): DiagnosticCacheSnapshot | null {
@@ -102,21 +94,12 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
     const insert = this.workingDb.prepare(
       "INSERT OR REPLACE INTO diagnostic_cache (project_key, epoch, payload_json) VALUES (?, ?, ?)"
     );
-    this.workingDb.exec("BEGIN IMMEDIATE");
-    try {
+    runInTransaction(this.workingDb, () => {
       for (const entry of entries) {
         removeOld.run(entry.projectKey, entry.epoch);
         insert.run(entry.projectKey, entry.epoch, JSON.stringify(entry.files));
       }
-      this.workingDb.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.workingDb.exec("ROLLBACK");
-      } catch {
-        // The transaction may already be closed by SQLite.
-      }
-      throw error;
-    }
+    });
   }
 
   syncWorking(snapshot: IndexSnapshot): void {
@@ -128,21 +111,12 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
         const update = this.workingDb.prepare(
           "INSERT OR REPLACE INTO working_meta (key, value) VALUES (?, ?)"
         );
-        this.workingDb.exec("BEGIN IMMEDIATE");
-        try {
+        runInTransaction(this.workingDb, () => {
           update.run("indexed_at", snapshot.indexedAt);
           update.run("duration_ms", String(snapshot.durationMs));
           update.run("prod_errors", String(snapshot.prodErrors.length));
           update.run("warnings", String(snapshot.warnings.length));
-          this.workingDb.exec("COMMIT");
-        } catch (error) {
-          try {
-            this.workingDb.exec("ROLLBACK");
-          } catch {
-            // The transaction may already be closed by SQLite.
-          }
-          throw error;
-        }
+        });
         return;
       }
     }
@@ -167,8 +141,7 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
       "INSERT OR REPLACE INTO working_meta (key, value) VALUES (?, ?)"
     );
 
-    this.workingDb.exec("BEGIN IMMEDIATE");
-    try {
+    runInTransaction(this.workingDb, () => {
       this.workingDb.exec("DELETE FROM working_symbols; DELETE FROM working_edges; DELETE FROM working_files;");
       for (const symbol of snapshot.symbols.values()) {
         insertSymbol.run(
@@ -235,15 +208,7 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
         ...(snapshot.graphDigest ? { graph_digest: snapshot.graphDigest } : {}),
       };
       for (const [key, value] of Object.entries(meta)) upsertMeta.run(key, value);
-      this.workingDb.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.workingDb.exec("ROLLBACK");
-      } catch {
-        // The transaction may already be closed by SQLite.
-      }
-      throw error;
-    }
+    });
   }
 
   getStats(): {
