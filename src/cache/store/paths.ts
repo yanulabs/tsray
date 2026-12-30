@@ -11,9 +11,9 @@ export function getCacheRoot(): string {
     return path.join(os.homedir(), "Library", "Caches", "tsray");
   }
   if (process.platform === "win32") {
-    return path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), "AppData", "Local"), "tsray");
+    return path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "tsray");
   }
-  return path.join(process.env.XDG_CACHE_HOME ?? path.join(os.homedir(), ".cache"), "tsray");
+  return path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "tsray");
 }
 
 function slugify(name: string): string {
