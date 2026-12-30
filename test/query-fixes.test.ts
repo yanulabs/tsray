@@ -11,6 +11,7 @@ import {
   getHotspots,
   getModuleOverview,
   getReferences,
+  getSymbolMatches,
 } from "../src/index/queries.js";
 import type {
   EdgeRecord,
@@ -464,4 +465,29 @@ export function makeImpl(): Impl {
     expect(missingModuleRoot.edges).toEqual([]);
   });
 
+  it("ranks exact-case symbol matches ahead of case-insensitive matches", () => {
+    const lower = makeSymbol({
+      id: "sym:src/a.ts#user",
+      name: "user",
+      file: "src/a.ts",
+      line: 1,
+    });
+    const exact = makeSymbol({
+      id: "sym:src/z.ts#User",
+      name: "User",
+      file: "src/z.ts",
+      line: 2,
+    });
+    const snapshot = makeSnapshot({
+      symbols: [lower, exact],
+      files: [makeFile("src/a.ts"), makeFile("src/z.ts")],
+    });
+    expect(getSymbolMatches(snapshot, "User", 10).map((symbol) => symbol.name)).toEqual([
+      "User",
+      "user",
+    ]);
+    expect(getSymbolMatches(snapshot, "User", 1).map((symbol) => symbol.name)).toEqual([
+      "User",
+    ]);
+  });
 });
