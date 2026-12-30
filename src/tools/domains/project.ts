@@ -10,6 +10,16 @@ import {
   offsetOptional,
 } from "../shared/schema.js";
 
+export function matchesProjectFilter(filter: string | undefined, value: string): boolean {
+  if (!filter) return true;
+  const normalizedFilter = filter.toLowerCase();
+  const normalizedValue = value.toLowerCase();
+  return (
+    normalizedValue.includes(normalizedFilter) ||
+    matchesAny([normalizedFilter], normalizedValue)
+  );
+}
+
 export function registerProjectTools(context: ToolContext): void {
   const { controller, store, register, toolNames } = context;
 
@@ -77,9 +87,9 @@ export function registerProjectTools(context: ToolContext): void {
         return jsonResult(summary, numberArg(args, "max_chars", 20_000));
       }
 
-      const filter = stringArg(args, "project_filter")?.toLowerCase();
+      const filter = stringArg(args, "project_filter");
       const matchesProject = (value: string): boolean =>
-        !filter || value.toLowerCase().includes(filter) || matchesAny([filter], value);
+        matchesProjectFilter(filter, value);
       const allProjects = (snapshot.projectDetails ?? []).filter((project) =>
         matchesProject(project.project)
       );
@@ -119,7 +129,7 @@ export function registerProjectTools(context: ToolContext): void {
           limit,
           has_more: hasMore,
           next_offset: hasMore ? offset + projects.length : null,
-          project_filter: filter ?? null,
+          project_filter: filter?.toLowerCase() ?? null,
           workspace: controller.indexer.workspace,
           typescript_version: snapshot.typescriptVersion,
           eligible: [...snapshot.symbols.values()].filter((symbol) => symbol.eligible)

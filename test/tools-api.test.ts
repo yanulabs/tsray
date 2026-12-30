@@ -1,14 +1,25 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import { IndexController } from "../src/index/watch.js";
+import { matchesProjectFilter } from "../src/tools/domains/project.js";
 import { registerMcpTools } from "../src/tools/tools.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/react-app", import.meta.url));
+const cleanup: string[] = [];
+
+afterAll(() => {
+  for (const directory of cleanup) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 interface TestContext {
   client: Client;
@@ -18,8 +29,11 @@ interface TestContext {
   tools: string[];
 }
 
-async function withClient<T>(run: (context: TestContext) => Promise<T>): Promise<T> {
-  const indexer = new TsReactIndexer(fixture);
+async function withClientAt<T>(
+  root: string,
+  run: (context: TestContext) => Promise<T>
+): Promise<T> {
+  const indexer = new TsReactIndexer(root);
   const store = new DualCacheStore(indexer.root, indexer.projectId, { overrideDb: ":memory:" });
   const controller = new IndexController(indexer, store);
   const server = new McpServer({ name: "tsray-tools-test", version: "0.0.0" });
@@ -36,6 +50,55 @@ async function withClient<T>(run: (context: TestContext) => Promise<T>): Promise
     await controller.stop();
     store.close();
   }
+}
+
+async function withClient<T>(run: (context: TestContext) => Promise<T>): Promise<T> {
+  return withClientAt(fixture, run);
+}
+
+function temporaryWorkspace(projectPath: string): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-tools-api-"));
+  cleanup.push(directory);
+  fs.mkdirSync(path.join(directory, projectPath, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({
+      name: "upper-workspace",
+      private: true,
+      workspaces: ["packages/*"],
+    })
+  );
+  fs.writeFileSync(
+    path.join(directory, "tsconfig.json"),
+    JSON.stringify({
+      files: [],
+      references: [{ path: `./${projectPath}` }],
+    })
+  );
+  fs.writeFileSync(
+    path.join(directory, projectPath, "package.json"),
+    JSON.stringify({ name: "@fixture/MyApp", private: true, main: "./src/index.ts" })
+  );
+  fs.writeFileSync(
+    path.join(directory, projectPath, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        composite: true,
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ["src"],
+    })
+  );
+  fs.writeFileSync(
+    path.join(directory, projectPath, "src", "index.ts"),
+    "export function hello(): string {\n  return \"hi\";\n}\n"
+  );
+  return directory;
 }
 
 function textOf(result: Awaited<ReturnType<Client["callTool"]>>): string {
@@ -127,6 +190,34 @@ describe("MCP tool API regressions", () => {
         items: Array<{ id: string; error: string }>;
       }>(client, "get_summary_context", { symbol_id: "does-not-exist" });
       expect(missing.items[0]).toEqual({ id: "does-not-exist", error: "not_found" });
+    });
+  }, 60_000);
+
+  it("matches project_info filters case-insensitively across glob patterns and uppercase paths", async () => {
+    expect(matchesProjectFilter("packages/MyApp/*", "packages/MyApp/tsconfig.json")).toBe(true);
+    expect(matchesProjectFilter("PACKAGES/MYAPP/*", "packages/MyApp/tsconfig.json")).toBe(true);
+    expect(matchesProjectFilter("myapp/tsconfig", "packages/MyApp/tsconfig.json")).toBe(true);
+
+    const root = temporaryWorkspace("packages/MyApp");
+    await withClientAt(root, async ({ client }) => {
+      const filtered = await callJson<{
+        total_projects: number;
+        returned: number;
+        projects: Array<{ project: string }>;
+        project_configs: Array<{ path: string; file_count: number }>;
+        project_filter: string | null;
+      }>(client, "project_info", {
+        verbose: true,
+        project_filter: "packages/MyApp/*",
+      });
+      expect(filtered.total_projects).toBe(1);
+      expect(filtered.returned).toBe(1);
+      expect(filtered.projects).toHaveLength(1);
+      expect(filtered.projects[0]!.project).toBe("packages/MyApp/tsconfig.json");
+      expect(filtered.project_configs.map((config) => config.path)).toContain(
+        "packages/MyApp/tsconfig.json"
+      );
+      expect(filtered.project_filter).toBe("packages/myapp/*");
     });
   }, 60_000);
 });

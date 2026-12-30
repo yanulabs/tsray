@@ -261,6 +261,7 @@ const PAGINATION_KEYS: Record<string, { offset: string; limit: string; next: str
   contexts: { offset: "context_offset", limit: "context_limit", next: "next_context_offset", total: "total_contexts" },
   hooks: { offset: "hook_offset", limit: "hook_limit", next: "next_hook_offset", total: "total_hooks" },
   items: { offset: "offset", limit: "limit", next: "next_offset", total: "total" },
+  projects: { offset: "offset", limit: "limit", next: "next_offset", total: "total_projects" },
 };
 
 function reconcileArrayPagination(
@@ -328,6 +329,12 @@ function reconcileArrayPagination(
     parent[layout.next] = offset + length < total ? offset + length : null;
   }
   if (typeof parent.truncated === "boolean") parent.truncated = true;
+  if (key === "projects") {
+    if (typeof parent.returned === "number") parent.returned = length;
+    if (typeof parent.has_more === "boolean") {
+      parent.has_more = parent[layout.next] !== null;
+    }
+  }
 }
 
 function reconcileGroupedPagination(root: Record<string, unknown>): void {
