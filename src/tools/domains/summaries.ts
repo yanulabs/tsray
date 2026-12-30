@@ -69,6 +69,7 @@ export function registerSummaryTools(context: ToolContext): void {
       symbol_ids: z.array(z.string()).min(1).max(25).optional(),
       symbolIds: z.array(z.string()).min(1).max(25).optional(),
       symbol_id: z.string().optional(),
+      symbolId: z.string().optional(),
       include_source: z.boolean().default(true),
       source_chars: z.number().int().min(0).max(50_000).default(12_000),
       dependency_limit: z.number().int().min(1).max(200).default(25),
@@ -81,7 +82,7 @@ export function registerSummaryTools(context: ToolContext): void {
       const ids = [
         ...stringArrayArg(args, "symbol_ids"),
         ...stringArrayArg(args, "symbolIds"),
-        ...parseIdList(stringArg(args, "symbol_id") ?? ""),
+        ...parseIdList(stringArg(args, "symbol_id", "symbolId") ?? ""),
       ];
       if (ids.length === 0) return errorResult({ error: "symbol_ids_required" });
       const uniqueIds = [...new Set(ids)];
@@ -89,7 +90,18 @@ export function registerSummaryTools(context: ToolContext): void {
       const compact = boolArg(args, "compact", true);
       const items = uniqueIds.slice(0, 25).map((id) => {
         const resolved = resolveSymbol(snapshot, id);
-        if ("error" in resolved) return { id, error: "not_found" };
+        if ("error" in resolved) {
+          if (resolved.payload.error === "ambiguous_symbol") {
+            return {
+              id,
+              error: "ambiguous_symbol",
+              input: resolved.payload.input,
+              candidates: resolved.payload.candidates,
+              hint: resolved.payload.hint,
+            };
+          }
+          return { id, error: "not_found" };
+        }
         const symbol = resolved.symbol;
         const resolvedSummary = store.resolveSummary(symbol);
         const body = includeSource ? getFunctionBody(snapshot, symbol.id) : null;

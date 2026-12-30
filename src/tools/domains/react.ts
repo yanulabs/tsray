@@ -204,7 +204,7 @@ export function registerReactTools(context: ToolContext): void {
     {
       symbol_id: z.string().optional(),
       symbolId: z.string().optional(),
-      max_depth: z.number().int().min(1).max(8).default(4),
+      max_depth: z.number().int().min(1).max(8).optional(),
       maxDepth: z.number().int().min(1).max(8).optional(),
       direct_limit: z.number().int().min(1).max(500).default(25),
       direct_offset: offsetOptional,
