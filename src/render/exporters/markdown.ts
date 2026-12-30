@@ -2,11 +2,23 @@ import type { DualCacheStore } from "../../cache/store.js";
 import type { IndexSnapshot } from "../../index/types.js";
 import { buildReportPayload } from "./payload.js";
 
+function escapeMarkdownCell(value: string): string {
+  return value
+    .replace(/\r\n|\r|\n/g, " ")
+    .replace(/\|/g, "\\|")
+    .replace(/`/g, "\\`");
+}
+
+function markdownCode(value: string): string {
+  const escaped = escapeMarkdownCell(value);
+  return escaped.includes("`") ? `\`\` ${escaped} \`\`` : `\`${escaped}\``;
+}
+
 export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): string {
   const payload = buildReportPayload(snapshot, store);
   const topHotspots = payload.hotspots.slice(0, 15);
   const lines: string[] = [
-    `# Architecture Report: ${payload.project}`,
+    `# Architecture Report: ${escapeMarkdownCell(payload.project)}`,
     "",
     `> Generated ${payload.generated_at} with TypeScript ${payload.typescript_version}`,
     "",
@@ -32,14 +44,14 @@ export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): 
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |",
     ...payload.modules.map(
       (module) =>
-        `| \`${module.name}\` | ${module.files} | ${module.symbols} | ${module.components} | ${module.hooks} | ${module.prod_loc} | ${module.fan_in} | ${module.fan_out} | ${module.cycle ? "YES" : "no"} | ${module.synced_percent}% |`
+        `| ${markdownCode(module.name)} | ${module.files} | ${module.symbols} | ${module.components} | ${module.hooks} | ${module.prod_loc} | ${module.fan_in} | ${module.fan_out} | ${module.cycle ? "YES" : "no"} | ${module.synced_percent}% |`
     ),
   ];
 
   if (payload.module_cycles.length > 0) {
     lines.push("", "## Module Cycles", "");
     for (const cycle of payload.module_cycles) {
-      lines.push(`- ${cycle.map((module) => `\`${module}\``).join(" -> ")} -> \`${cycle[0]}\``);
+      lines.push(`- ${cycle.map((module) => markdownCode(module)).join(" -> ")} -> ${markdownCode(cycle[0] ?? "")}`);
     }
   }
 
@@ -51,7 +63,7 @@ export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): 
     "| --- | --- | --- | ---: | ---: | ---: | --- | ---: |",
     ...topHotspots.map(
       (hotspot) =>
-        `| \`${hotspot.name}\` | ${hotspot.kind} | \`${hotspot.file}:${hotspot.line}\` | ${hotspot.loc} | ${hotspot.complexity} | ${hotspot.fanIn} | ${hotspot.testReachable ? "yes" : "NO"} | ${hotspot.riskScore} |`
+        `| ${markdownCode(hotspot.name)} | ${escapeMarkdownCell(hotspot.kind)} | ${markdownCode(`${hotspot.file}:${hotspot.line}`)} | ${hotspot.loc} | ${hotspot.complexity} | ${hotspot.fanIn} | ${hotspot.testReachable ? "yes" : "NO"} | ${hotspot.riskScore} |`
     )
   );
 
@@ -64,7 +76,7 @@ export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): 
       "| --- | --- | --- | ---: | ---: |",
       ...payload.dead_code.slice(0, 100).map(
         (symbol) =>
-          `| \`${symbol.name}\` | ${symbol.kind} | \`${symbol.file}:${symbol.line}\` | ${symbol.loc} | ${symbol.complexity} |`
+          `| ${markdownCode(symbol.name)} | ${escapeMarkdownCell(symbol.kind)} | ${markdownCode(`${symbol.file}:${symbol.line}`)} | ${symbol.loc} | ${symbol.complexity} |`
       )
     );
     if (payload.dead_code.length > 100) {
@@ -77,8 +89,8 @@ export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): 
     lines.push("", "## Interfaces", "");
     for (const entry of interfaces) {
       lines.push(
-        `- \`${entry.name}\` (${entry.file}:${entry.line}, ${entry.members} members): ${entry.implementations
-          .map((implementation) => `\`${implementation.name}\``)
+        `- ${markdownCode(entry.name)} (${escapeMarkdownCell(entry.file)}:${entry.line}, ${entry.members} members): ${entry.implementations
+          .map((implementation) => markdownCode(implementation.name))
           .join(", ")}`
       );
     }
@@ -87,10 +99,10 @@ export function exportMarkdown(snapshot: IndexSnapshot, store: DualCacheStore): 
   if (payload.prod_errors.length > 0 || payload.warnings.length > 0) {
     lines.push("", "## Diagnostics", "");
     for (const error of payload.prod_errors) {
-      lines.push(`- **error** \`${error.file}:${error.line}\` [TS${error.code}] ${error.message}`);
+      lines.push(`- **error** ${markdownCode(`${error.file}:${error.line}`)} [TS${error.code}] ${escapeMarkdownCell(error.message)}`);
     }
     for (const warning of payload.warnings) {
-      lines.push(`- warning \`${warning.file}:${warning.line}\` [TS${warning.code}] ${warning.message}`);
+      lines.push(`- warning ${markdownCode(`${warning.file}:${warning.line}`)} [TS${warning.code}] ${escapeMarkdownCell(warning.message)}`);
     }
   }
 

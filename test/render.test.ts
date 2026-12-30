@@ -179,4 +179,66 @@ describe("report exporters", () => {
     expect(symbolMermaid).toContain('a&amp;b&lt;c&gt;&quot;d&#10;e&#124;f&#96;g<br/>component');
     expect(symbolMermaid).not.toContain('a&b<c>"d');
   });
+
+  it("escapes pipes and backticks in markdown tables and collapses diagnostics", () => {
+    const { snapshot, store } = report();
+    const rootModule = "bad|mod`name";
+    const custom: IndexSnapshot = {
+      ...snapshot,
+      modules: [...snapshot.modules, rootModule],
+      files: new Map(snapshot.files),
+      symbols: new Map(snapshot.symbols),
+      warnings: [
+        {
+          file: "src/a|b.ts",
+          line: 3,
+          code: 2322,
+          message: "first line\nsecond | `line`",
+          isTest: false,
+        },
+      ],
+    };
+    custom.files.set("src/bad.ts", {
+      path: "src/bad.ts",
+      module: rootModule,
+      loc: 1,
+      prodLoc: 1,
+      testLoc: 0,
+      generated: false,
+      isTest: false,
+      isEntrypoint: false,
+      directive: null,
+      exports: 0,
+      imports: 0,
+    });
+    const app = [...snapshot.symbols.values()].find((symbol) => symbol.name === "App")!;
+    const deadId = "sym:src/dead.ts#deadPipe";
+    custom.symbols.set(app.id, { ...app, name: "App|tick`name" });
+    custom.symbols.set(deadId, {
+      ...app,
+      id: deadId,
+      name: "dead|tick`name",
+      kind: "function",
+      module: "root",
+      file: "src/dead|file`name.ts",
+      line: 1,
+      endLine: 1,
+      loc: 1,
+      exported: false,
+      defaultExport: false,
+      isEntrypoint: false,
+      isTest: false,
+      isGenerated: false,
+      parentId: null,
+      eligible: true,
+    });
+
+    const markdown = exportMarkdown(custom, store);
+    expect(markdown).toContain("`` bad\\|mod\\`name ``");
+    expect(markdown).toContain("`` App\\|tick\\`name ``");
+    expect(markdown).toContain("`` dead\\|tick\\`name ``");
+    expect(markdown).toContain("`` src/dead\\|file\\`name.ts:1 ``");
+    expect(markdown).toContain("- warning `src/a\\|b.ts:3` [TS2322] first line second \\| \\`line\\`");
+    expect(markdown).not.toContain("first line\nsecond");
+  });
 });
