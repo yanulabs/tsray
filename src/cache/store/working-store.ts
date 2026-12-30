@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { initWorkingSchema } from "./schema.js";
+import { readProjectCacheRows } from "./project-cache-rows.js";
 import type {
   CachedSymbolSignature,
   DiagnosticCacheProvider,
@@ -10,7 +11,6 @@ import type {
   ProjectCacheEntry,
   ProjectCacheProvider,
 } from "../../index/types.js";
-import { PROJECT_CACHE_VERSION } from "../../index/types.js";
 
 export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvider {
   constructor(private readonly workingDb: DatabaseSync) {
@@ -18,42 +18,7 @@ export class WorkingStore implements ProjectCacheProvider, DiagnosticCacheProvid
   }
 
   readProjects(projectPaths: string[]): Map<string, ProjectCacheEntry> {
-    const result = new Map<string, ProjectCacheEntry>();
-    const statement = this.workingDb.prepare(
-      "SELECT project_path, input_hash, project_sig_hash, payload_json FROM project_cache WHERE project_path = ?"
-    );
-    for (const projectPath of projectPaths) {
-      const row = statement.get(projectPath) as {
-        project_path: string;
-        input_hash: string;
-        project_sig_hash: string;
-        payload_json: string;
-      } | undefined;
-      if (!row) continue;
-      try {
-        const entry = JSON.parse(row.payload_json) as ProjectCacheEntry;
-        if (
-          entry.cacheVersion !== PROJECT_CACHE_VERSION ||
-          entry.projectPath !== row.project_path ||
-          entry.inputHash !== row.input_hash ||
-          entry.projectSigHash !== row.project_sig_hash ||
-          typeof entry.outputHash !== "string" ||
-          !Array.isArray(entry.symbols) ||
-          !Array.isArray(entry.edges) ||
-          !Array.isArray(entry.fileImports) ||
-          !Array.isArray(entry.files) ||
-          !Array.isArray(entry.warnings) ||
-          !Array.isArray(entry.prodErrors) ||
-          !Array.isArray(entry.modules)
-        ) {
-          continue;
-        }
-        result.set(projectPath, entry);
-      } catch {
-        // Corrupt or old cache rows are treated as misses.
-      }
-    }
-    return result;
+    return readProjectCacheRows(this.workingDb, projectPaths);
   }
 
   writeProjects(entries: ProjectCacheEntry[]): void {

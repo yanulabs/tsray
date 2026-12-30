@@ -7,10 +7,13 @@ import { TsReactIndexer } from "../src/index/indexer.js";
 import { resolveProjectEntries } from "../src/index/indexer/project-resolver.js";
 import { ProjectCacheHasher } from "../src/index/indexer/cache-hasher.js";
 import { WorkspaceDependencyIndex } from "../src/index/dependencies.js";
-import { DualCacheStore } from "../src/cache/store.js";
+import { DualCacheStore, ReadOnlyProjectCacheStore } from "../src/cache/store.js";
+import { DatabaseSync } from "../src/cache/store/sqlite.js";
+import { WorkingStore } from "../src/cache/store/working-store.js";
 import { getDeadCode, getHotspots } from "../src/index/queries.js";
 import { stableStringify } from "../src/index/hasher.js";
 import { statFingerprint } from "../src/index/indexer/cache-hasher.js";
+import { PROJECT_CACHE_VERSION } from "../src/index/types.js";
 import type {
   IndexSnapshot,
   ProjectCacheEntry,
@@ -451,6 +454,80 @@ helper@^2.0.0:
 `);
     const afterBerry = new WorkspaceDependencyIndex(berryRoot, [tsconfigBerry]).fingerprint(tsconfigBerry);
     expect(afterBerry).not.toBe(beforeBerry);
+  });
+});
+
+describe("project cache row reading", () => {
+  function cacheEntry(projectPath: string): ProjectCacheEntry {
+    return {
+      cacheVersion: PROJECT_CACHE_VERSION,
+      projectPath,
+      inputHash: `input-${projectPath}`,
+      projectSigHash: `sig-${projectPath}`,
+      outputHash: `output-${projectPath}`,
+      symbols: [],
+      edges: [],
+      fileImports: [],
+      files: [],
+      warnings: [],
+      prodErrors: [],
+      modules: [],
+    };
+  }
+
+  it("skips malformed rows while preserving valid entries in read-only and working stores", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-project-cache-corrupt-"));
+    cleanup.push(root);
+    const databasePath = path.join(root, "cache.db");
+    const first = cacheEntry("/projects/first/tsconfig.json");
+    const second = cacheEntry("/projects/second/tsconfig.json");
+    const corruptJsonPath = "/projects/corrupt/tsconfig.json";
+    const nullPath = "/projects/null/tsconfig.json";
+    const arrayPath = "/projects/array/tsconfig.json";
+    const mismatchPath = "/projects/mismatch/tsconfig.json";
+    const projectPaths = [
+      first.projectPath,
+      corruptJsonPath,
+      nullPath,
+      arrayPath,
+      mismatchPath,
+      second.projectPath,
+    ];
+
+    const db = new DatabaseSync(databasePath);
+    const working = new WorkingStore(db);
+    try {
+      working.writeProjects([first, second]);
+      const insert = db.prepare(
+        "INSERT OR REPLACE INTO project_cache (project_path, input_hash, project_sig_hash, payload_json) VALUES (?, ?, ?, ?)"
+      );
+      insert.run(corruptJsonPath, "h", "s", "{not json");
+      insert.run(nullPath, "h", "s", "null");
+      insert.run(arrayPath, "h", "s", "[]");
+      insert.run(
+        mismatchPath,
+        "h",
+        "s",
+        JSON.stringify({ ...first, projectPath: "/projects/other/tsconfig.json" })
+      );
+
+      const workingResult = working.readProjects(projectPaths);
+      expect([...workingResult.keys()]).toEqual([first.projectPath, second.projectPath]);
+      expect(workingResult.get(first.projectPath)).toEqual(first);
+      expect(workingResult.get(second.projectPath)).toEqual(second);
+    } finally {
+      working.close();
+    }
+
+    const readOnly = new ReadOnlyProjectCacheStore(databasePath);
+    try {
+      const readOnlyResult = readOnly.readProjects(projectPaths);
+      expect([...readOnlyResult.keys()]).toEqual([first.projectPath, second.projectPath]);
+      expect(readOnlyResult.get(first.projectPath)).toEqual(first);
+      expect(readOnlyResult.get(second.projectPath)).toEqual(second);
+    } finally {
+      readOnly.close();
+    }
   });
 });
 

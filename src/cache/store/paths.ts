@@ -108,16 +108,26 @@ export function removeDatabases(
   if (options.dryRun) return { removed: [], skipped: [], dryRun: true };
   const removed: string[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
+  const skippedBases = new Set<string>();
 
   for (const item of plan.existing) {
     let probe: DatabaseSync | null = null;
     try {
       if (item.path.endsWith("-wal") || item.path.endsWith("-shm")) {
+        const base = item.path.replace(/-(?:wal|shm)$/, "");
+        if (skippedBases.has(base)) {
+          skipped.push({
+            path: item.path,
+            reason: `base database was skipped: ${base}`,
+          });
+          continue;
+        }
         fs.rmSync(item.path, { force: true });
         removed.push(item.path);
         continue;
       }
       if (!isSqliteFile(item.path)) {
+        skippedBases.add(item.path);
         skipped.push({ path: item.path, reason: "not a SQLite database" });
         continue;
       }
@@ -137,10 +147,12 @@ export function removeDatabases(
           removed.push(item.path);
           continue;
         } catch (forcedError) {
+          skippedBases.add(item.path);
           skipped.push({ path: item.path, reason: String(forcedError) });
           continue;
         }
       }
+      skippedBases.add(item.path);
       skipped.push({
         path: item.path,
         reason: error instanceof Error ? error.message : String(error),
