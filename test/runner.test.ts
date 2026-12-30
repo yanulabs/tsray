@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/util/paths.js";
 import { detectLintRunner, detectTestRunner, detectTypecheckRunner, runCommand } from "../src/tools/runner.js";
 
@@ -103,6 +103,26 @@ describe("tool runner detection", () => {
     const failure = await runCommand(process.cwd(), 'node -e "process.exit(3)"');
     expect(failure.exit_code).toBe(3);
   });
+
+  it("clears the SIGKILL follow-up timer when a timed-out process exits promptly", async () => {
+    const killSpy = vi.spyOn(process, "kill");
+    try {
+      const result = await runCommand(
+        process.cwd(),
+        "node -e \"process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000)\"",
+        100
+      );
+      expect(result.timed_out).toBe(true);
+      const callsAtFinish = killSpy.mock.calls.length;
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      const laterSignals = killSpy.mock.calls
+        .slice(callsAtFinish)
+        .map((call) => call[1]);
+      expect(laterSignals).not.toContain("SIGKILL");
+    } finally {
+      killSpy.mockRestore();
+    }
+  }, 10_000);
 
   it("keeps the head and tail of large command output", async () => {
     const result = await runCommand(

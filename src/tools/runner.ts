@@ -125,10 +125,12 @@ export async function runCommand(
       stderr.append(chunk.toString("utf8"));
     });
 
+    let killTimer: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
       terminate("SIGTERM");
-      setTimeout(() => terminate("SIGKILL"), 2000).unref();
+      killTimer = setTimeout(() => terminate("SIGKILL"), 2000);
+      killTimer.unref();
     }, timeoutMs);
     timer.unref();
 
@@ -136,6 +138,7 @@ export async function runCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       resolve({
         command,
         exit_code: exitCode,
