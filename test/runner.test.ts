@@ -40,6 +40,34 @@ describe("tool runner detection", () => {
     expect(detectLintRunner(root, config).command).toBe("npm run lint");
   });
 
+  it.each([
+    { manager: "npm", lockfile: null, prefix: "npm run test -- " },
+    { manager: "pnpm", lockfile: "pnpm-lock.yaml", prefix: "pnpm run test " },
+    { manager: "yarn", lockfile: "yarn.lock", prefix: "yarn run test " },
+    { manager: "bun", lockfile: "bun.lock", prefix: "bun run test " },
+  ])("inserts -- only for npm before runner flags ($manager)", ({ lockfile, prefix }) => {
+    const vitestRoot = temporaryPackage({
+      scripts: { test: "vitest" },
+      devDependencies: { vitest: "^5.0.0" },
+    });
+    const jestRoot = temporaryPackage({
+      scripts: { test: "jest" },
+      devDependencies: { jest: "^30.0.0" },
+    });
+    if (lockfile) {
+      fs.writeFileSync(path.join(vitestRoot, lockfile), "");
+      fs.writeFileSync(path.join(jestRoot, lockfile), "");
+    }
+    const vitestConfig = loadConfig(vitestRoot);
+    const jestConfig = loadConfig(jestRoot);
+    expect(detectTestRunner(vitestRoot, vitestConfig, { files: ["test/foo.test.ts"] }).command).toBe(
+      `${prefix}--run test/foo.test.ts`
+    );
+    expect(detectTestRunner(jestRoot, jestConfig, { files: ["test/foo.test.ts"] }).command).toBe(
+      `${prefix}--ci --watchAll=false test/foo.test.ts`
+    );
+  });
+
   it("honors explicit tsray.json runner commands", () => {
     const root = temporaryPackage({});
     fs.writeFileSync(

@@ -245,11 +245,8 @@ export function detectTestRunner(
       /\bvitest\b/.test(script) && !/\bvitest\s+run\b/.test(script) && !/--run\b/.test(script);
     const jestNeedsCi =
       /\bjest\b/.test(script) && !/--ci\b/.test(script) && !/--watchAll=false\b/.test(script);
-    const suffix = vitestNeedsRun
-      ? " -- --run"
-      : jestNeedsCi
-        ? " -- --ci --watchAll=false"
-        : "";
+    const flags = vitestNeedsRun ? "--run" : jestNeedsCi ? "--ci --watchAll=false" : "";
+    const suffix = flags ? `${manager === "npm" ? " -- " : " "}${flags}` : "";
     const base = `${scriptCommand(manager, "test", pkgFilter)}${suffix}`;
     return {
       available: true,
