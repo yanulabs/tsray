@@ -163,6 +163,7 @@ export function graphOf(snapshot: IndexSnapshot): GraphIndex {
     }
   }
   for (const edge of snapshot.edges) {
+    if (edge.kind === "imports" || edge.kind === "re_exports") continue;
     if (!snapshot.symbols.get(edge.fromId)?.isTest && !isTestPath(edge.file)) continue;
     if (!testReachable.has(edge.toId)) {
       testReachable.add(edge.toId);
