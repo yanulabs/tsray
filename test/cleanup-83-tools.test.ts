@@ -4,7 +4,6 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { describe, expect, it } from "vitest";
 import { DualCacheStore } from "../src/cache/store.js";
-import { getFanCounts } from "../src/index/queries.js";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { IndexController } from "../src/index/watch.js";
 import { registerMcpTools } from "../src/tools/tools.js";
@@ -31,8 +30,8 @@ async function connectSummaryTools() {
   return { client, server, controller, store };
 }
 
-describe("#83 stale summary fan-in and pagination", () => {
-  it("serves store fan-in with full filtered pagination", async () => {
+describe("#83 stale summary pagination", () => {
+  it("serves full filtered pagination from the store", async () => {
     const { client, server, controller, store } = await connectSummaryTools();
     try {
       const firstResult = await client.callTool({
@@ -43,7 +42,7 @@ describe("#83 stale summary fan-in and pagination", () => {
       const first = JSON.parse(textOf(firstResult)) as {
         total: number;
         next_offset: number | null;
-        symbols: Array<{ id: string; fan_in: number }>;
+        symbols: Array<{ id: string }>;
       };
       expect(first.symbols).toHaveLength(1);
       expect(first.total).toBeGreaterThan(1);
@@ -59,15 +58,10 @@ describe("#83 stale summary fan-in and pagination", () => {
           id: string;
           module: string;
           kind: string;
-          fan_in: number;
         }>;
       };
       expect(all.symbols).toHaveLength(all.total);
-      const snapshot = await controller.getSnapshot();
-      for (const item of all.symbols) {
-        expect(item.fan_in).toBe(getFanCounts(snapshot, item.id).fanIn);
-      }
-      expect(all.symbols.some((item) => item.fan_in > 0)).toBe(true);
+      expect(new Set(all.symbols.map((item) => item.id)).size).toBe(all.total);
 
       const secondResult = await client.callTool({
         name: "list_stale_summaries",

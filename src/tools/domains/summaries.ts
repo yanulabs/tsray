@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { SummaryUpsertEntry } from "../../cache/store.js";
 import { SUMMARY_SCHEMA, isCallableKind } from "../../cache/summary.js";
-import { getFanCounts, getFunctionBody } from "../../index/queries.js";
+import { getFunctionBody } from "../../index/queries.js";
 import type { IndexSnapshot } from "../../index/types.js";
 import { pageEnvelope, paginate, truncateText } from "../response.js";
 import { boolArg, numberArg, parseIdList, stringArg, stringArrayArg } from "../shared/args.js";
@@ -51,10 +51,7 @@ export function registerSummaryTools(context: ToolContext): void {
       return jsonResult(
         {
           ...pageEnvelope(page),
-          symbols: page.items.map((item) => ({
-            ...item,
-            fan_in: getFanCounts(snapshot, item.id).fanIn,
-          })),
+          symbols: page.items,
         },
         numberArg(args, "max_chars", 20_000)
       );
