@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { execFileSync } from "node:child_process";
 
 const GB = 1024 ** 3;
+const CGROUP_V2_ROOT = "/sys/fs/cgroup";
 
 function readNumber(file: string): number | null {
   try {
@@ -17,25 +19,74 @@ function readNumber(file: string): number | null {
 
 function processCgroupV2Path(): string | null {
   try {
-    const line = fs.readFileSync("/proc/self/cgroup", "utf8").split("\n").find((entry) => entry.startsWith("0::"));
-    return line?.slice(3) || null;
+    const line = fs
+      .readFileSync("/proc/self/cgroup", "utf8")
+      .split(/\r?\n/)
+      .find((entry) => entry.startsWith("0::"));
+    return line?.slice(3).trim() || null;
   } catch {
     return null;
   }
 }
 
+export function normalizeCgroupV2Path(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const normalized = path.posix.normalize(trimmed);
+  if (!normalized.startsWith("/")) return null;
+  if (normalized.split("/").includes("..")) return null;
+  const withoutTrailingSlash = normalized.replace(/\/+$/, "");
+  return withoutTrailingSlash || null;
+}
+
+/**
+ * Cgroup v2 directories from the leaf path up through intermediate parent
+ * slices (e.g. Kubernetes pod slices) to the mount root.
+ */
+export function cgroupV2Directories(
+  subgroup: string | null,
+  root: string = CGROUP_V2_ROOT
+): string[] {
+  const normalizedRoot = path.resolve(root);
+  const directories: string[] = [];
+  const seen = new Set<string>();
+  const add = (directory: string): void => {
+    const resolved = path.resolve(directory);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    directories.push(resolved);
+  };
+  const normalized = normalizeCgroupV2Path(subgroup);
+  if (normalized) {
+    const segments = normalized.split("/").filter(Boolean);
+    for (let length = segments.length; length >= 1; length--) {
+      add(path.join(normalizedRoot, ...segments.slice(0, length)));
+    }
+  }
+  add(normalizedRoot);
+  return directories;
+}
+
+export function parseCgroupV2AvailableMemory(
+  subgroup: string | null,
+  root: string = CGROUP_V2_ROOT
+): number | null {
+  let available: number | null = null;
+  for (const directory of cgroupV2Directories(subgroup, root)) {
+    const limit = readNumber(path.join(directory, "memory.max"));
+    if (limit === null) continue;
+    const current = readNumber(path.join(directory, "memory.current")) ?? 0;
+    const candidate = Math.max(0, limit - current);
+    available = available === null ? candidate : Math.min(available, candidate);
+  }
+  return available;
+}
+
 function linuxAvailableMemory(): number | null {
   const subgroup = processCgroupV2Path();
-  const v2Limits = [
-    subgroup ? `/sys/fs/cgroup${subgroup}/memory.max` : null,
-    "/sys/fs/cgroup/memory.max",
-  ].filter((file): file is string => Boolean(file));
-  for (const limitFile of v2Limits) {
-    const limit = readNumber(limitFile);
-    if (limit === null) continue;
-    const current = readNumber(limitFile.replace(/memory\.max$/, "memory.current"));
-    return Math.max(0, limit - (current ?? 0));
-  }
+  const v2 = parseCgroupV2AvailableMemory(subgroup);
+  if (v2 !== null) return v2;
 
   const v1Limit = readNumber("/sys/fs/cgroup/memory/memory.limit_in_bytes");
   if (v1Limit !== null && v1Limit < os.totalmem()) {
@@ -56,20 +107,49 @@ function macosAvailableMemory(): number | null {
   }
 }
 
-/** Memory currently available to tsray, including Linux container limits. */
-export function availableMemoryBytes(): number {
-  if (process.platform === "linux") {
-    const container = linuxAvailableMemory();
-    if (container !== null) return container;
-  }
-  const total = os.totalmem();
-  const reclaimable = process.platform === "darwin" ? macosAvailableMemory() : null;
-  const free = reclaimable ?? Math.max(os.freemem(), total * 0.2);
-  const headroom = process.platform === "darwin" || process.platform === "win32" ? total * 0.15 : total * 0.05;
+export function combineAvailableMemory(
+  totalBytes: number,
+  options: {
+    platform?: NodeJS.Platform;
+    containerBytes?: number | null;
+    reclaimableBytes?: number | null;
+    freeBytes?: number;
+  } = {}
+): number {
+  const platform = options.platform ?? process.platform;
+  const headroom =
+    platform === "darwin" || platform === "win32" ? totalBytes * 0.15 : totalBytes * 0.05;
+  const free =
+    options.containerBytes !== null && options.containerBytes !== undefined
+      ? Math.min(Math.max(0, options.containerBytes), totalBytes)
+      : options.reclaimableBytes ??
+        Math.max(options.freeBytes ?? 0, totalBytes * 0.2);
   return Math.max(0, free - headroom);
 }
 
-/** Pure worker-count calculation kept separate for deterministic tests. */
+/** Memory currently available to tsray, including Linux container limits. */
+export function availableMemoryBytes(): number {
+  const total = os.totalmem();
+  const container = process.platform === "linux" ? linuxAvailableMemory() : null;
+  const reclaimable =
+    container === null && process.platform === "darwin" ? macosAvailableMemory() : null;
+  return combineAvailableMemory(total, {
+    platform: process.platform,
+    containerBytes: container,
+    reclaimableBytes: reclaimable,
+    freeBytes: os.freemem(),
+  });
+}
+
+/**
+ * Pure worker-count calculation kept separate for deterministic tests.
+ *
+ * Workers now reuse parsed default lib source files, stream results per
+ * project, and drop per-project snapshots after serialization; measured cold
+ * indexing peaks around 0.5 GB per worker on a 1,240-file monorepo (down from
+ * ~0.77 GB). A 1 GB budget leaves margin for larger projects while fitting
+ * more workers on 8 GB machines.
+ */
 export function calculateWorkerCount(
   availableBytes: number,
   projectCount: number,

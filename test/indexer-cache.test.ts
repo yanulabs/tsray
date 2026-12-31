@@ -13,6 +13,12 @@ import {
   createLanguageServiceDocumentRegistry,
 } from "../src/index/indexer/language-service.js";
 import { WorkspaceDependencyIndex } from "../src/index/dependencies.js";
+import {
+  cgroupV2Directories,
+  combineAvailableMemory,
+  normalizeCgroupV2Path,
+  parseCgroupV2AvailableMemory,
+} from "../src/util/memory.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import type {
   IndexSnapshot,
@@ -596,4 +602,41 @@ describe("issue #65: worker memory reductions", () => {
     expect(parallel.edges.length).toBe(sequential.edges.length);
     expect(parallel.graphDigest).toBe(sequential.graphDigest);
   }, 60_000);
+});
+
+describe("issue #79: Linux cgroup v2 memory detection", () => {
+  it("trims cgroup paths, detects parent slices, and applies clamping and headroom", () => {
+    expect(normalizeCgroupV2Path(" /kubepods.slice/pod.slice/container.scope\n")).toBe(
+      "/kubepods.slice/pod.slice/container.scope"
+    );
+    expect(normalizeCgroupV2Path("/")).toBeNull();
+
+    const root = tempDir("tsray-cgroup-");
+    write(root, "memory.max", "max\n");
+    write(root, "memory.current", "0\n");
+    write(root, "kubepods.slice/memory.max", "max\n");
+    write(root, "kubepods.slice/memory.current", "0\n");
+    write(root, "kubepods.slice/pod.slice/memory.max", "1000\n");
+    write(root, "kubepods.slice/pod.slice/memory.current", "200\n");
+    write(root, "kubepods.slice/pod.slice/container.scope/memory.max", "max\n");
+    write(root, "kubepods.slice/pod.slice/container.scope/memory.current", "50\n");
+
+    const subgroup = " /kubepods.slice/pod.slice/container.scope\n";
+    const directories = cgroupV2Directories(subgroup, root);
+    expect(directories[0]).toBe(path.join(root, "kubepods.slice/pod.slice/container.scope"));
+    expect(directories).toContain(path.join(root, "kubepods.slice"));
+    expect(directories[directories.length - 1]).toBe(path.resolve(root));
+    expect(parseCgroupV2AvailableMemory(subgroup, root)).toBe(800);
+
+    const GB = 1024 ** 3;
+    expect(combineAvailableMemory(8 * GB, { platform: "linux", containerBytes: 16 * GB })).toBe(
+      8 * GB - 8 * GB * 0.05
+    );
+    expect(combineAvailableMemory(8 * GB, { platform: "linux", containerBytes: 1 * GB })).toBe(
+      1 * GB - 8 * GB * 0.05
+    );
+    expect(
+      combineAvailableMemory(8 * GB, { platform: "linux", freeBytes: 4 * GB, reclaimableBytes: null })
+    ).toBe(4 * GB - 8 * GB * 0.05);
+  });
 });
