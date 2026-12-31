@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
+import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { sha256, stableStringify } from "./hasher.js";
+import { matchesAny } from "../util/glob.js";
 import { toPosix } from "../util/paths.js";
 
 type DependencyFields = "dependencies" | "devDependencies" | "peerDependencies" | "optionalDependencies";
@@ -15,8 +17,12 @@ interface PackageManifest {
   peerDependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   exports?: unknown;
+  main?: unknown;
+  module?: unknown;
+  bin?: unknown;
   types?: unknown;
   typings?: unknown;
+  workspaces?: unknown;
 }
 
 interface ResolvedDependency {
@@ -25,6 +31,15 @@ interface ResolvedDependency {
   integrity?: string;
   resolved?: string;
   local?: boolean;
+}
+
+interface LockedPackage {
+  version?: string;
+  integrity?: string;
+  resolved?: string;
+  dependencies?: Record<string, unknown>;
+  importer?: string;
+  link?: boolean;
 }
 
 export interface LocalWorkspaceDependency {
@@ -82,6 +97,9 @@ function productionManifestPayload(manifest: PackageManifest): Record<string, un
     peerDependencies: manifest.peerDependencies ?? {},
     optionalDependencies: manifest.optionalDependencies ?? {},
     exports: manifest.exports,
+    main: manifest.main,
+    module: manifest.module,
+    bin: manifest.bin,
     types: manifest.types ?? manifest.typings,
   };
 }
@@ -95,6 +113,9 @@ function manifestPayload(manifest: PackageManifest): Record<string, unknown> {
     peerDependencies: manifest.peerDependencies ?? {},
     optionalDependencies: manifest.optionalDependencies ?? {},
     exports: manifest.exports,
+    main: manifest.main,
+    module: manifest.module,
+    bin: manifest.bin,
     types: manifest.types ?? manifest.typings,
   };
 }
@@ -281,10 +302,83 @@ export class WorkspaceDependencyIndex {
         if (manifest?.name) directories.add(path.join(root, key));
       }
     }
+    for (const directory of this.discoverWorkspaceDirectories()) {
+      directories.add(directory);
+    }
 
     for (const directory of directories) {
       this.loadManifest(directory);
     }
+  }
+
+  private workspacePatterns(): string[] | null {
+    const pnpmWorkspace = path.join(this.root, "pnpm-workspace.yaml");
+    if (fs.existsSync(pnpmWorkspace)) {
+      try {
+        const parsed = asRecord(parseYaml(fs.readFileSync(pnpmWorkspace, "utf8")));
+        if (Array.isArray(parsed.packages)) {
+          const patterns = parsed.packages
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim())
+            .filter(Boolean);
+          if (patterns.length > 0) return patterns;
+        }
+      } catch {
+        // Fall through to package.json#workspaces.
+      }
+    }
+    const rootManifest = readJson<PackageManifest>(path.join(this.root, "package.json"));
+    const workspaces = rootManifest?.workspaces;
+    if (Array.isArray(workspaces)) {
+      const patterns = workspaces.filter((entry): entry is string => typeof entry === "string");
+      if (patterns.length > 0) return patterns;
+    } else if (workspaces && typeof workspaces === "object") {
+      const packages = (workspaces as { packages?: unknown }).packages;
+      if (Array.isArray(packages)) {
+        const patterns = packages.filter((entry): entry is string => typeof entry === "string");
+        if (patterns.length > 0) return patterns;
+      }
+    }
+    return null;
+  }
+
+  private discoverWorkspaceDirectories(): string[] {
+    const patterns = this.workspacePatterns();
+    if (!patterns || patterns.length === 0) return [];
+    const positive: string[] = [];
+    const negative: string[] = [];
+    for (const raw of patterns) {
+      const negated = raw.startsWith("!");
+      const pattern = (negated ? raw.slice(1) : raw)
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/\/+$/, "");
+      if (!pattern || pattern === ".") continue;
+      (negated ? negative : positive).push(pattern);
+    }
+    if (positive.length === 0) return [];
+    const includes = positive.map((pattern) =>
+      pattern.endsWith("package.json") ? pattern : `${pattern}/package.json`
+    );
+    if (includes.length === 0) return [];
+    const files = ts.sys.readDirectory(
+      this.root,
+      [".json"],
+      ["**/node_modules/**", "**/.git/**", "**/dist/**", "**/build/**", "**/out/**", "**/coverage/**"],
+      includes,
+      10
+    );
+    const directories = new Set<string>();
+    for (const file of files) {
+      if (path.basename(file) !== "package.json") continue;
+      const directory = path.resolve(path.dirname(file));
+      const relative = toPosix(path.relative(this.root, directory));
+      if (relative.startsWith("..")) continue;
+      if (positive.length > 0 && !matchesAny(positive, relative)) continue;
+      if (negative.length > 0 && matchesAny(negative, relative)) continue;
+      directories.add(directory);
+    }
+    return [...directories];
   }
 
   private loadManifest(
@@ -303,18 +397,16 @@ export class WorkspaceDependencyIndex {
   }
 
   localDependencies(projectPath: string): LocalWorkspaceDependency[] {
-    const project = this.manifests.get(path.dirname(projectPath));
+    const project = this.manifests.get(path.dirname(projectPath)) ?? this.loadManifest(path.dirname(projectPath));
     if (!project) return [];
     const locals: LocalWorkspaceDependency[] = [];
     const importer = this.importerKey(path.dirname(projectPath));
     for (const [name, specifier] of Object.entries(dependencySpecs(project.manifest))) {
       const directory = this.resolveLocalDirectory(name, specifier, importer);
       if (!directory) continue;
-      const dependency = this.manifests.get(directory);
-      if (!dependency || (specifier !== "workspace:*" && !specifier.startsWith("workspace:") && !specifier.startsWith("link:"))) {
-        continue;
-      }
-      locals.push({ name, directory, manifestHash: dependency.hash });
+      const dependency = this.manifests.get(directory) ?? this.loadManifest(directory);
+      if (!dependency) continue;
+      locals.push({ name, directory: dependency.directory, manifestHash: dependency.hash });
     }
     return locals.sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -354,12 +446,12 @@ export class WorkspaceDependencyIndex {
       if (visited.has(key)) return;
       visited.add(key);
       const localDirectory = this.resolveLocalDirectory(name, specifier, importer);
-      if (localDirectory && (specifier.startsWith("workspace:") || specifier.startsWith("link:"))) {
+      if (localDirectory) {
         const local = this.manifests.get(localDirectory) ?? this.loadManifest(localDirectory);
         if (local) {
           const localHash = sha256(stableStringify(productionManifestPayload(local.manifest)));
           resolved.push({ name, version: specifier, integrity: localHash, local: true });
-          this.visitManifest(local.manifest, localDirectory, visit, visited);
+          this.visitManifest(local.manifest, local.directory, visit, visited);
         } else {
           resolved.push({ name, version: specifier, local: true });
         }
@@ -404,17 +496,91 @@ export class WorkspaceDependencyIndex {
   }
 
   private resolveLocalDirectory(name: string, specifier: string, importer: string): string | null {
-    const locked = this.lockedDirect(name, importer, specifier)?.version;
-    const linkSpec = locked?.startsWith("link:")
-      ? locked
-      : specifier.startsWith("link:")
-        ? specifier
-        : null;
-    if (linkSpec) {
-      const directory = importer === "." ? this.root : path.resolve(this.root, importer);
-      return path.resolve(directory, linkSpec.slice("link:".length));
+    const importerDirectory = importer === "." ? this.root : path.resolve(this.root, importer);
+    const explicit = (raw: string | undefined): string | null => {
+      if (!raw) return null;
+      if (raw.startsWith("link:")) return path.resolve(importerDirectory, raw.slice("link:".length));
+      if (raw.startsWith("file:")) return path.resolve(importerDirectory, raw.slice("file:".length));
+      return null;
+    };
+    const fromSpecifier = explicit(specifier);
+    if (fromSpecifier) return fromSpecifier;
+    if (specifier.startsWith("workspace:")) {
+      const named = this.packagesByName.get(name);
+      if (named) return named;
     }
-    return this.packagesByName.get(name) ?? null;
+    const locked = this.lockedDirect(name, importer, specifier);
+    const fromLocked = explicit(locked?.version) ?? explicit(locked?.resolved);
+    if (fromLocked) return fromLocked;
+    if (locked?.link && locked.resolved) {
+      const resolved = locked.resolved.replace(/^file:/, "");
+      return path.isAbsolute(resolved) ? path.resolve(resolved) : path.resolve(this.root, resolved);
+    }
+    const named = this.packagesByName.get(name);
+    if (named && this.specifierMatchesLocal(named, specifier)) return named;
+    return null;
+  }
+
+  private specifierMatchesLocal(directory: string, specifier: string): boolean {
+    const local = this.manifests.get(directory) ?? this.loadManifest(directory);
+    if (!local) return false;
+    const raw = specifier.trim();
+    if (!raw || raw === "*" || raw.toLowerCase() === "latest") return true;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return false;
+    const localVersion = local.manifest.version?.replace(/^v/, "");
+    if (!localVersion) return false;
+    const versionMatch = /^(\d+)(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?/.exec(localVersion);
+    if (!versionMatch) return false;
+    const localParts: [number, number, number] = [
+      Number(versionMatch[1]),
+      versionMatch[2] === undefined || versionMatch[2] === "x" || versionMatch[2] === "*"
+        ? 0
+        : Number(versionMatch[2]),
+      versionMatch[3] === undefined || versionMatch[3] === "x" || versionMatch[3] === "*"
+        ? 0
+        : Number(versionMatch[3]),
+    ];
+    const operator = raw.startsWith("^") ? "^" : raw.startsWith("~") ? "~" : raw.startsWith(">=") ? ">=" : raw.startsWith(">") ? ">" : "";
+    const cleaned = raw.slice(operator.length).trim().split(/\s+/)[0]!.split("||")[0]!.trim();
+    if (cleaned === "*" || cleaned === "x" || cleaned === "X") return true;
+    const wantedMatch = /^(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$/.exec(cleaned);
+    if (!wantedMatch) return false;
+    const parsePart = (part: string | undefined): number | null => {
+      if (part === undefined) return null;
+      if (part === "x" || part === "X" || part === "*") return null;
+      const value = Number(part);
+      return Number.isFinite(value) ? value : null;
+    };
+    const wanted: [number | null, number | null, number | null] = [
+      parsePart(wantedMatch[1]),
+      parsePart(wantedMatch[2]),
+      parsePart(wantedMatch[3]),
+    ];
+    const wantedMajor = wanted[0];
+    if (wantedMajor === null) return true;
+    if (operator === "^") {
+      if (localParts[0] !== wantedMajor) return false;
+      if (wantedMajor === 0 && wanted[1] !== null && localParts[1] !== wanted[1]) return false;
+      return true;
+    }
+    if (operator === "~") {
+      if (localParts[0] !== wantedMajor) return false;
+      if (wanted[1] !== null && localParts[1] !== wanted[1]) return false;
+      return wanted[2] === null || localParts[2] >= wanted[2];
+    }
+    if (operator === ">=" || operator === ">") {
+      const compare =
+        (localParts[0] - wantedMajor) ||
+        (localParts[1] - (wanted[1] ?? 0)) ||
+        (localParts[2] - (wanted[2] ?? 0));
+      return operator === ">=" ? compare >= 0 : compare > 0;
+    }
+    for (let index = 0; index < 3; index++) {
+      const part = wanted[index] ?? null;
+      if (part === null) continue;
+      if (localParts[index] !== part) return false;
+    }
+    return true;
   }
 
   private importerKey(directory: string): string {
@@ -422,7 +588,7 @@ export class WorkspaceDependencyIndex {
     return relative || ".";
   }
 
-  private lockedDirect(name: string, importer: string, specifier?: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+  private lockedDirect(name: string, importer: string, specifier?: string): LockedPackage | null {
     if (this.lock?.kind === "pnpm") {
       const importerRecord = asRecord(asRecord(this.lock.data.importers)[importer]);
       let entry: Record<string, unknown> = {};
@@ -439,7 +605,7 @@ export class WorkspaceDependencyIndex {
     }
     if (this.lock?.kind === "npm") {
       const resolved = this.npmPackage(name, importer);
-      return { version: resolved?.version, integrity: resolved?.integrity, resolved: resolved?.resolved, dependencies: resolved?.dependencies, importer: resolved?.importer };
+      return { version: resolved?.version, integrity: resolved?.integrity, resolved: resolved?.resolved, dependencies: resolved?.dependencies, importer: resolved?.importer, link: resolved?.link };
     }
     if (this.lock?.kind === "yarn") {
       return this.yarnPackage(name, importer, specifier);
@@ -447,7 +613,7 @@ export class WorkspaceDependencyIndex {
     return null;
   }
 
-  private resolveExternal(name: string, importer: string, versionHint?: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+  private resolveExternal(name: string, importer: string, versionHint?: string): LockedPackage | null {
     if (this.lock?.kind === "pnpm") return this.pnpmPackage(name, versionHint);
     if (this.lock?.kind === "npm") return this.npmPackage(name, importer);
     if (this.lock?.kind === "yarn") return this.yarnPackage(name, importer, versionHint);
@@ -458,7 +624,7 @@ export class WorkspaceDependencyIndex {
     name: string,
     importer: string,
     specifier?: string
-  ): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+  ): LockedPackage | null {
     if (!this.yarnIndex) return null;
     const normalizedSpec = specifier?.replace(/^npm:/, "");
     const entry =
@@ -497,7 +663,7 @@ export class WorkspaceDependencyIndex {
     };
   }
 
-  private npmPackage(name: string, importer: string): { version?: string; integrity?: string; resolved?: string; dependencies?: Record<string, unknown>; importer?: string } | null {
+  private npmPackage(name: string, importer: string): LockedPackage | null {
     if (!this.lock || this.lock.kind !== "npm") return null;
     const packages = asRecord(this.lock.data.packages);
     const directory = importer === "." ? this.root : path.resolve(this.root, importer);
@@ -517,6 +683,7 @@ export class WorkspaceDependencyIndex {
         resolved: typeof entry.resolved === "string" ? entry.resolved : undefined,
         dependencies: asRecord(entry.dependencies),
         importer: candidate.includes("/node_modules/") ? candidate.slice(0, candidate.lastIndexOf("/node_modules/")) : ".",
+        link: entry.link === true,
       };
     }
     return null;

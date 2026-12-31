@@ -133,7 +133,18 @@ export interface ProjectIndexMetrics {
 }
 
 /** Stored project-cache format version; also used as the input-hash domain version. */
-export const PROJECT_CACHE_VERSION = 6;
+export const PROJECT_CACHE_VERSION = 7;
+
+/**
+ * Stat-based source manifest stored with a cached project entry. It lets a
+ * warm run reuse content hashes when file lists, sizes, mtimes, TypeScript
+ * environment, and configuration are unchanged, without reading source bytes.
+ */
+export interface ProjectSourceManifest {
+  staticFingerprint: string;
+  files: Array<[string, number, number]>;
+  sourceHashes: Array<[string, string]>;
+}
 
 export interface ProjectCacheEntry {
   cacheVersion: typeof PROJECT_CACHE_VERSION;
@@ -148,6 +159,7 @@ export interface ProjectCacheEntry {
   warnings: DiagnosticWarning[];
   prodErrors: DiagnosticWarning[];
   modules: string[];
+  sourceManifest?: ProjectSourceManifest;
 }
 
 export interface ProjectCacheProvider {

@@ -445,6 +445,8 @@ export class TsReactIndexer {
         projectEntryCache: this.projectEntryCache,
         dependencyIndex: this.dependencyIndex,
         cacheHasher: this.cacheHasher,
+        config: this.config,
+        packageEntrypoints: this.packageEntrypoints,
         runProjects: (projects, diagnostics) =>
           this.runProjects(projects, diagnostics),
         indexProjectLocal: (project, diagnostics) =>

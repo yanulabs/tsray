@@ -10,6 +10,7 @@ import type {
   FileImportEdge,
   FileRecord,
   ProjectCacheEntry,
+  ProjectSourceManifest,
   SymbolRecord,
 } from "../types.js";
 import type {
@@ -23,6 +24,20 @@ type SourceHashCache = Map<
   string,
   { size: number; mtimeMs: number; ctimeMs: number; hash: string }
 >;
+
+export interface ProjectHashContext {
+  config?: {
+    entrypoints?: readonly string[];
+    exclude?: readonly string[];
+  };
+  packageEntrypoints?: readonly string[];
+}
+
+export interface ResolvedProjectSources {
+  sourceHashes: Array<[string, string]>;
+  manifest: ProjectSourceManifest;
+  manifestMatched: boolean;
+}
 
 /**
  * Stat-based fingerprint (size + mtime + ctime) of installed files.
@@ -49,20 +64,42 @@ export class ProjectCacheHasher {
     private readonly sourceHashCache: SourceHashCache
   ) {}
 
+  private projectStaticPayload(
+    project: ParsedProject,
+    context: ProjectHashContext
+  ): Record<string, unknown> {
+    return {
+      cacheVersion: PROJECT_CACHE_VERSION,
+      projectPath: this.projectCacheKey(project.path),
+      compilerOptions: this.normalizeCacheValue(project.options),
+      typescriptVersion: ts.version,
+      typescriptEnvironment: this.typescriptEnvironment(project.options),
+      config: {
+        entrypoints: [...(context.config?.entrypoints ?? [])],
+        exclude: [...(context.config?.exclude ?? [])],
+      },
+      packageEntrypoints: [...(context.packageEntrypoints ?? [])].sort(),
+    };
+  }
+
+  computeProjectStaticFingerprint(
+    project: ParsedProject,
+    context: ProjectHashContext = {}
+  ): string {
+    return sha256(stableStringify(this.projectStaticPayload(project, context)));
+  }
+
   computeProjectInputHash(
     project: ParsedProject,
     dependencies: WorkspaceDependencyIndex,
     upstream: string[],
     signatures: Map<string, string>,
-    sourceHashes: Map<string, Array<[string, string]>>
+    sourceHashes: Map<string, Array<[string, string]>>,
+    context: ProjectHashContext = {}
   ): string {
     return sha256(stableStringify({
-      cacheVersion: PROJECT_CACHE_VERSION,
-      projectPath: this.projectCacheKey(project.path),
+      ...this.projectStaticPayload(project, context),
       files: sourceHashes.get(project.path) ?? [],
-      compilerOptions: this.normalizeCacheValue(project.options),
-      typescriptVersion: ts.version,
-      typescriptEnvironment: this.typescriptEnvironment(project.options),
       dependencyFingerprint: dependencies.fingerprint(project.path),
       projectRevision: dependencies.projectRevision(project.path),
       upstream: upstream.map((path) => [
@@ -71,6 +108,54 @@ export class ProjectCacheHasher {
         dependencies.projectRevision(path),
       ]),
     }));
+  }
+
+  /**
+   * Resolves source content hashes for a project. When the stored stat
+   * manifest matches the current file list, sizes, and mtimes (plus the
+   * TypeScript environment/config fingerprint), the previous content hashes
+   * are reused without reading source files. Any mismatch falls back to
+   * content hashing so a touched-but-unchanged file still hits the cache.
+   */
+  resolveProjectSources(
+    project: ParsedProject,
+    cachedManifest: ProjectSourceManifest | undefined,
+    context: ProjectHashContext = {}
+  ): ResolvedProjectSources {
+    const staticFingerprint = this.computeProjectStaticFingerprint(project, context);
+    const files = project.ownedFiles.map((file): [string, number, number] => {
+      const key = this.cacheFilePath(file);
+      try {
+        const stat = fs.statSync(file);
+        return [key, stat.size, stat.mtimeMs];
+      } catch {
+        return [key, -1, -1];
+      }
+    });
+    if (
+      cachedManifest &&
+      cachedManifest.staticFingerprint === staticFingerprint &&
+      cachedManifest.files.length === files.length &&
+      cachedManifest.sourceHashes.length === files.length &&
+      cachedManifest.files.every((entry, index) => {
+        const current = files[index]!;
+        return entry[0] === current[0] && entry[1] === current[1] && entry[2] === current[2];
+      })
+    ) {
+      return {
+        sourceHashes: cachedManifest.sourceHashes,
+        manifest: cachedManifest,
+        manifestMatched: true,
+      };
+    }
+    const sourceHashes = project.ownedFiles.map(
+      (file): [string, string] => [this.cacheFilePath(file), this.hashSourceFile(file)]
+    );
+    return {
+      sourceHashes,
+      manifest: { staticFingerprint, files, sourceHashes },
+      manifestMatched: false,
+    };
   }
 
   hashSourceFile(file: string): string {
@@ -146,7 +231,8 @@ export class ProjectCacheHasher {
   createProjectCacheEntry(
     projectPath: string,
     inputHash: string,
-    result: SerializedProjectIndex | IndexAccumulator
+    result: SerializedProjectIndex | IndexAccumulator,
+    sourceManifest?: ProjectSourceManifest
   ): ProjectCacheEntry {
     if (result.symbols instanceof Map) {
       const accumulator = result as IndexAccumulator;
@@ -163,6 +249,7 @@ export class ProjectCacheHasher {
         warnings: accumulator.warnings,
         prodErrors: accumulator.prodErrors,
         modules: [...accumulator.modules],
+        ...(sourceManifest ? { sourceManifest } : {}),
       };
     }
     const serialized = result as SerializedProjectIndex;
@@ -180,6 +267,7 @@ export class ProjectCacheHasher {
       warnings: serialized.warnings,
       prodErrors: serialized.prodErrors,
       modules: serialized.modules,
+      ...(sourceManifest ? { sourceManifest } : {}),
     };
   }
 
