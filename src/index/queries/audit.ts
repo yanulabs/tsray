@@ -1,12 +1,19 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { HotspotRecord, IndexSnapshot, SymbolRecord } from "../types.js";
 import { graphOf } from "./graph-index.js";
 
-export function getHotspots(snapshot: IndexSnapshot, limit = 25): HotspotRecord[] {
+export function getHotspots(
+  snapshot: IndexSnapshot,
+  limit = 25,
+  options: { module?: string } = {}
+): HotspotRecord[] {
   const graph = graphOf(snapshot);
   const records: HotspotRecord[] = [];
 
   for (const symbol of snapshot.symbols.values()) {
     if (!symbol.eligible) continue;
+    if (options.module !== undefined && symbol.module !== options.module) continue;
     if (!["component", "hook", "function", "method"].includes(symbol.kind)) {
       continue;
     }
@@ -52,15 +59,65 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function symbolSourceText(
+  snapshot: IndexSnapshot,
+  target: SymbolRecord,
+  fileLines: Map<string, string[] | null>
+): string {
+  let lines = fileLines.get(target.file);
+  if (lines === undefined) {
+    try {
+      lines = fs
+        .readFileSync(path.join(snapshot.root, target.file), "utf8")
+        .split(/\r?\n/);
+    } catch {
+      lines = null;
+    }
+    fileLines.set(target.file, lines);
+  }
+  if (!lines) return target.sourcePreview;
+  const start = Math.max(0, target.line - 1);
+  const end = Math.min(lines.length, target.endLine);
+  if (start >= end) return target.sourcePreview;
+  return lines.slice(start, end).join("\n");
+}
+
 function memberDeclaredOnTarget(
   memberName: string,
   target: SymbolRecord,
-  childrenByParent: ReadonlyMap<string, SymbolRecord[]>
+  childrenByParent: ReadonlyMap<string, SymbolRecord[]>,
+  snapshot: IndexSnapshot,
+  fileLines: Map<string, string[] | null>
 ): boolean {
   const targetChildren = childrenByParent.get(target.id);
   if (targetChildren?.some((child) => child.name === memberName)) return true;
   const pattern = new RegExp(`\\b${escapeRegExp(memberName)}\\b`);
-  return pattern.test(target.sourcePreview);
+  return pattern.test(symbolSourceText(snapshot, target, fileLines));
+}
+
+function collectImplementedTargets(
+  symbolId: string,
+  implementedTargets: ReadonlyMap<string, string[]>,
+  symbols: ReadonlyMap<string, SymbolRecord>,
+  cache: Map<string, SymbolRecord[]>
+): SymbolRecord[] {
+  const cached = cache.get(symbolId);
+  if (cached) return cached;
+  const targets: SymbolRecord[] = [];
+  const seen = new Set<string>([symbolId]);
+  const stack = [...(implementedTargets.get(symbolId) ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const target = symbols.get(id);
+    if (target) targets.push(target);
+    for (const parent of implementedTargets.get(id) ?? []) {
+      if (!seen.has(parent)) stack.push(parent);
+    }
+  }
+  cache.set(symbolId, targets);
+  return targets;
 }
 
 export function getDeadCode(
@@ -83,6 +140,8 @@ export function getDeadCode(
     list.push(edge.toId);
     implementedTargets.set(edge.fromId, list);
   }
+  const fileLines = new Map<string, string[] | null>();
+  const targetCache = new Map<string, SymbolRecord[]>();
 
   const reachable = new Set<string>();
   const queue: string[] = [];
@@ -119,9 +178,12 @@ export function getDeadCode(
 
       if (currentSymbol.kind === "class" || currentSymbol.kind === "component") {
         const children = childrenByParent.get(currentSymbol.id) ?? [];
-        const targets = (implementedTargets.get(currentSymbol.id) ?? [])
-          .map((targetId) => snapshot.symbols.get(targetId))
-          .filter((target): target is SymbolRecord => Boolean(target));
+        const targets = collectImplementedTargets(
+          currentSymbol.id,
+          implementedTargets,
+          snapshot.symbols,
+          targetCache
+        );
 
         for (const child of children) {
           if (child.name === "constructor") {
@@ -137,7 +199,13 @@ export function getDeadCode(
           }
           if (
             targets.some((target) =>
-              memberDeclaredOnTarget(child.name, target, childrenByParent)
+              memberDeclaredOnTarget(
+                child.name,
+                target,
+                childrenByParent,
+                snapshot,
+                fileLines
+              )
             )
           ) {
             markReachable(child.id);

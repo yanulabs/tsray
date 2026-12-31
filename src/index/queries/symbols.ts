@@ -12,14 +12,15 @@ export function getSymbolMatches(
   if (!trimmed) return [];
   const lower = trimmed.toLowerCase();
   const exact: SymbolRecord[] = [];
-  const byName: SymbolRecord[] = [];
+  const exactName: SymbolRecord[] = [];
+  const caseInsensitiveName: SymbolRecord[] = [];
   const byFile: SymbolRecord[] = [];
   const fuzzy: SymbolRecord[] = [];
 
   for (const symbol of snapshot.symbols.values()) {
     if (symbol.id === trimmed) exact.push(symbol);
-    else if (symbol.name === trimmed) byName.push(symbol);
-    else if (symbol.name.toLowerCase() === lower) byName.push(symbol);
+    else if (symbol.name === trimmed) exactName.push(symbol);
+    else if (symbol.name.toLowerCase() === lower) caseInsensitiveName.push(symbol);
     else if (symbol.file === trimmed || symbol.file.endsWith(trimmed)) {
       byFile.push(symbol);
     } else if (
@@ -34,10 +35,17 @@ export function getSymbolMatches(
     items.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
   };
   sort(exact);
-  sort(byName);
+  sort(exactName);
+  sort(caseInsensitiveName);
   sort(byFile);
   sort(fuzzy);
-  return [...exact, ...byName, ...byFile, ...fuzzy].slice(0, limit);
+  return [
+    ...exact,
+    ...exactName,
+    ...caseInsensitiveName,
+    ...byFile,
+    ...fuzzy,
+  ].slice(0, limit);
 }
 
 export function getApiSurface(
@@ -106,12 +114,10 @@ export function getReferences(
       is_test: source?.isTest ?? isTestPath(edge.file),
       ...(edge.via ? { via: edge.via } : {}),
     });
-    if (references.length >= limit) break;
   }
 
-  return references.sort(
-    (a, b) => a.file.localeCompare(b.file) || a.line - b.line
-  );
+  references.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  return references.slice(0, limit);
 }
 
 export function getFunctionBody(
