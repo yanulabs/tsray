@@ -18,6 +18,7 @@ import {
   buildProjectDependencies,
   topologicalProjectOrder,
 } from "./project-graph.js";
+import { isIndexAccumulator } from "./serialize.js";
 
 export interface ProjectEntryResolverDeps {
   root: string;
@@ -90,9 +91,9 @@ export function resolveProjectEntries(
         details.push({
           project: deps.cacheHasher.projectCacheKey(project.path),
           status: "rebuilt",
-          files: result.symbols instanceof Map
-            ? (result as IndexAccumulator).files.size
-            : (result as SerializedProjectIndex).files.length,
+          files: isIndexAccumulator(result)
+            ? result.files.size
+            : result.files.length,
           diagnostics_cached: 0,
           project_sig_hash: entry.projectSigHash,
         });
