@@ -171,31 +171,23 @@ export function configLocationForTarget(
   };
 }
 
+function resolveTargetToken<T extends string>(
+  token: string,
+  targets: readonly T[]
+): T | null {
+  if (/^[1-9]\d*$/.test(token)) {
+    const target = targets[Number(token) - 1];
+    if (target) return target;
+  }
+  return (targets as readonly string[]).includes(token) ? (token as T) : null;
+}
+
 export function targetFromToken(token: string): McpTarget | null {
-  const numeric: Record<string, McpTarget> = {
-    "1": "opencode",
-    "2": "claude",
-    "3": "codex",
-    "4": "cursor",
-    "5": "gemini",
-    "6": "antigravity",
-    "7": "agents",
-  };
-  if (token in numeric) return numeric[token]!;
-  return (MCP_TARGETS as readonly string[]).includes(token) ? (token as McpTarget) : null;
+  return resolveTargetToken(token, MCP_TARGETS);
 }
 
 export function skillTargetFromToken(token: string): SkillTarget | null {
-  const numeric: Record<string, SkillTarget> = {
-    "1": "opencode",
-    "2": "claude",
-    "3": "codex",
-    "4": "cursor",
-    "5": "gemini",
-    "6": "agents",
-  };
-  if (token in numeric) return numeric[token]!;
-  return (SKILL_TARGETS as readonly string[]).includes(token) ? (token as SkillTarget) : null;
+  return resolveTargetToken(token, SKILL_TARGETS);
 }
 
 export function isCustomPath(token: string): boolean {
