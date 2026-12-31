@@ -59,32 +59,34 @@ export function inertDeclarationDiagnostics(
 
   const selectors = typeof selector === "string" ? [selector] : selector;
   const diagnostics: CssDiagnostic[] = [];
+  const add = (
+    property: string,
+    message: string,
+    symbol: string
+  ): void => {
+    diagnostics.push({
+      severity: "warning",
+      code: "INERT_DECLARATION",
+      file,
+      line: lines.get(property) ?? 1,
+      symbol,
+      message,
+    });
+  };
+
+  const display = properties.get("display")?.replace(/\s+/g, " ");
+  const displayTokens = display ? display.split(" ") : [];
+  const position = properties.get("position");
+  const floatValue = properties.get("float");
+  const isBlockifiedInline =
+    display === "inline" &&
+    (position === "absolute" ||
+      position === "fixed" ||
+      (floatValue !== undefined && floatValue !== "none"));
+
+  // Whether `display: inline` ignores sizing depends on the selector's subject
+  // (replaced elements size normally), so keep this check per selector.
   for (const currentSelector of selectors) {
-    const add = (property: string, message: string): void => {
-      diagnostics.push({
-        severity: "warning",
-        code: "INERT_DECLARATION",
-        file,
-        line: lines.get(property) ?? 1,
-        symbol: currentSelector,
-        message,
-      });
-    };
-
-    const display = properties.get("display")?.replace(/\s+/g, " ");
-    const displayTokens = display ? display.split(" ") : [];
-    const position = properties.get("position");
-    const floatValue = properties.get("float");
-    const isBlockifiedInline =
-      display === "inline" &&
-      (position === "absolute" ||
-        position === "fixed" ||
-        (floatValue !== undefined && floatValue !== "none"));
-    const isMulticol =
-      properties.has("columns") ||
-      properties.has("column-count") ||
-      properties.has("column-width");
-
     if (
       display === "inline" &&
       !isBlockifiedInline &&
@@ -99,48 +101,64 @@ export function inertDeclarationDiagnostics(
         "margin-bottom",
       ]) {
         if (properties.has(property)) {
-          add(property, `'${property}' has no effect on 'display: inline'.`);
-        }
-      }
-    }
-
-    const isFlexOrGridContainer = displayTokens.some(
-      (token) =>
-        token === "flex" ||
-        token === "grid" ||
-        token === "inline-flex" ||
-        token === "inline-grid"
-    );
-    if (
-      display &&
-      !isFlexOrGridContainer &&
-      display !== "contents" &&
-      display !== "none"
-    ) {
-      for (const property of [
-        "gap",
-        "row-gap",
-        "column-gap",
-        "justify-content",
-        "align-items",
-      ]) {
-        if (isMulticol && (property === "column-gap" || property === "gap")) {
-          continue;
-        }
-        if (properties.has(property)) {
           add(
             property,
-            `'${property}' requires a flex or grid container (found 'display: ${display}').`
+            `'${property}' has no effect on 'display: inline'.`,
+            currentSelector
           );
         }
       }
     }
+  }
 
-    if (position === "static") {
-      for (const property of ["top", "right", "bottom", "left", "inset"]) {
-        if (properties.has(property)) {
-          add(property, `'${property}' is ignored when 'position: static'.`);
-        }
+  const sharedSymbol = selectors[0];
+  if (!sharedSymbol) return diagnostics;
+
+  const isMulticol =
+    properties.has("columns") ||
+    properties.has("column-count") ||
+    properties.has("column-width");
+  const isFlexOrGridContainer = displayTokens.some(
+    (token) =>
+      token === "flex" ||
+      token === "grid" ||
+      token === "inline-flex" ||
+      token === "inline-grid"
+  );
+  if (
+    display &&
+    !isFlexOrGridContainer &&
+    display !== "contents" &&
+    display !== "none"
+  ) {
+    for (const property of [
+      "gap",
+      "row-gap",
+      "column-gap",
+      "justify-content",
+      "align-items",
+    ]) {
+      if (isMulticol && (property === "column-gap" || property === "gap")) {
+        continue;
+      }
+      if (properties.has(property)) {
+        add(
+          property,
+          `'${property}' requires a flex or grid container (found 'display: ${display}').`,
+          sharedSymbol
+        );
+      }
+    }
+  }
+
+  if (position === "static") {
+    for (const property of ["top", "right", "bottom", "left", "inset"]) {
+      if (properties.has(property)) {
+        add(
+          property,
+          `'${property}' is ignored when 'position: static'.`,
+          sharedSymbol
+        );
       }
     }
   }

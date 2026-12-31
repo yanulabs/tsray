@@ -736,6 +736,31 @@ describe("CSS PR #93 regressions", () => {
     ]);
   });
 
+  it("emits selector-independent inert declaration warnings once for selector lists", () => {
+    const analysis = analyzeCssFiles({
+      "layout.css": `.a, .b, .c { display: block; gap: 8px; }
+.x, .y { display: block; position: static; top: 1px; }
+.plain, img.replaced { display: inline; width: 10px; }
+`,
+    });
+
+    const inert = analysis.diagnostics.filter(
+      (item) => item.code === "INERT_DECLARATION"
+    );
+    const gapWarnings = inert.filter((item) => item.message.includes("'gap'"));
+    expect(gapWarnings).toHaveLength(1);
+    expect(gapWarnings[0]?.symbol).toBe(".a");
+
+    const topWarnings = inert.filter((item) => item.message.includes("'top'"));
+    expect(topWarnings).toHaveLength(1);
+    expect(topWarnings[0]?.symbol).toBe(".x");
+
+    const widthWarnings = inert.filter((item) =>
+      item.message.includes("'width'")
+    );
+    expect(widthWarnings.map((item) => item.symbol)).toEqual([".plain"]);
+  });
+
   it("applies absolute file filters consistently across rules, variables, and bindings", () => {
     withIndexedProject(
       {
