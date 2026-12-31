@@ -69,10 +69,19 @@ export function containsJsx(node: ts.Node): boolean {
 }
 
 export function extractDoc(node: ts.Node, sourceFile: ts.SourceFile): string {
-  const raw = sourceFile.text.slice(node.getFullStart(), node.getStart(sourceFile));
-  const match = /\/\*\*([\s\S]*?)\*\//.exec(raw);
-  if (!match) return "";
-  return match[1]!
+  const ranges = ts.getLeadingCommentRanges(sourceFile.text, node.getFullStart()) ?? [];
+  let docRange: ts.CommentRange | undefined;
+  for (let index = ranges.length - 1; index >= 0; index--) {
+    const range = ranges[index]!;
+    if (range.kind !== ts.SyntaxKind.MultiLineCommentTrivia) continue;
+    const comment = sourceFile.text.slice(range.pos, range.end);
+    if (!comment.startsWith("/**") || comment.startsWith("/**/")) continue;
+    docRange = range;
+    break;
+  }
+  if (!docRange) return "";
+  return sourceFile.text
+    .slice(docRange.pos + 3, docRange.end - 2)
     .split("\n")
     .map((line) => line.replace(/^\s*\*\s?/, "").trimEnd())
     .join("\n")
