@@ -42,8 +42,7 @@ export function exportDot(snapshot: IndexSnapshot, options: GraphExportOptions =
     scope: scope === "file" ? "file" : "module",
     root: options.root,
     depth: options.depth ?? 2,
-    direction:
-      options.direction === "callers" ? "in" : options.direction === "callees" ? "out" : options.direction ?? "both",
+    direction: dependencyGraphDirection(options.direction),
   });
   const cycleMembers = new Set(snapshot.moduleCycles.flat());
   for (const node of graph.nodes) {
@@ -86,7 +85,7 @@ export function exportMermaid(snapshot: IndexSnapshot, options: GraphExportOptio
     scope,
     root: options.root,
     depth: options.depth ?? 2,
-    direction: options.direction === "callers" ? "in" : options.direction === "callees" ? "out" : "both",
+    direction: dependencyGraphDirection(options.direction),
   });
   const lines = ["flowchart LR"];
   const ids = new Map<string, string>();
@@ -102,6 +101,14 @@ export function exportMermaid(snapshot: IndexSnapshot, options: GraphExportOptio
   }
   return `${lines.join("\n")}\n`;
 }
+function dependencyGraphDirection(
+  direction: GraphExportOptions["direction"]
+): "in" | "out" | "both" {
+  if (direction === "callers" || direction === "in") return "in";
+  if (direction === "callees" || direction === "out") return "out";
+  return "both";
+}
+
 function symbolGraphDirection(
   direction: GraphExportOptions["direction"]
 ): "callers" | "callees" | "both" {
@@ -116,8 +123,15 @@ function escapeDot(value: string): string {
 
 function escapeMermaid(value: string): string {
   return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
+    .replace(/\r\n|\r|\n/g, "&#10;")
     .replace(/\|/g, "&#124;")
     .replace(/`/g, "&#96;")
-    .replace(/[[\]{}]/g, "");
+    .replace(/\[/g, "&#91;")
+    .replace(/\]/g, "&#93;")
+    .replace(/\{/g, "&#123;")
+    .replace(/\}/g, "&#125;");
 }

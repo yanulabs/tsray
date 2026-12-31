@@ -7,12 +7,28 @@ import {
 import {
   boolValue,
   stringValue,
+  UsageError,
   type CliValues,
 } from "../command-context.js";
+
+export type DiffFormat = "md" | "json";
+
+export function parseDiffFormat(
+  value: string | boolean | undefined
+): DiffFormat {
+  const format = stringValue(value) ?? "json";
+  if (format !== "md" && format !== "json") {
+    throw new UsageError(
+      `Invalid --format: ${format} (valid formats: md, json)`
+    );
+  }
+  return format;
+}
 
 export function handleDiff(rest: string[], values: CliValues): void {
   const baseRef = rest[0] ?? "HEAD";
   const target = rest[1] ?? ".";
+  const format = parseDiffFormat(values.format);
   const gates = (stringValue(values["fail-on"]) ?? "")
     .split(",")
     .map((gate) => gate.trim())
@@ -22,7 +38,6 @@ export function handleDiff(rest: string[], values: CliValues): void {
       tsconfig: stringValue(values.tsconfig),
       workspace: boolValue(values.workspace),
     });
-    const format = stringValue(values.format) ?? "json";
     process.stdout.write(
       format === "md"
         ? diffMarkdown(result)
