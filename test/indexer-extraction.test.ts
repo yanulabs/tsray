@@ -71,6 +71,10 @@ function findByFileAndName(
   );
 }
 
+function findByName(snapshot: IndexSnapshot, name: string): SymbolRecord | undefined {
+  return [...snapshot.symbols.values()].find((symbol) => symbol.name === name);
+}
+
 function hasEdge(
   snapshot: IndexSnapshot,
   fromId: string,
@@ -358,5 +362,47 @@ export function useBoth(): number {
     expect(signature).toContain("get value(): number");
     expect(signature).toContain("set value(next: number)");
     expect(signature).not.toContain("get value(next: number)");
+  });
+
+  it("keeps helpers called from module-level assigned function expressions alive (#60)", () => {
+    const root = createProject({
+      "src/index.ts": `import "./warn";
+export function main(): number {
+  return 1;
+}
+`,
+      "src/warn.ts": `declare const process: {
+  emitWarning: (warning: string | Error, ...args: unknown[]) => void;
+};
+function warningType(args: unknown[]): string | undefined {
+  const first = args[0];
+  if (typeof first === "string") return first;
+  return undefined;
+}
+process.emitWarning = function emitWarningWithoutSqliteExperimental(
+  warning: string | Error,
+  ...args: unknown[]
+): void {
+  if (warningType(args) === "ExperimentalWarning") return;
+  void warning;
+} as typeof process.emitWarning;
+`,
+    });
+    const snapshot = indexProject(root);
+    expect(snapshot.prodErrors).toEqual([]);
+    const warningType = findByFileAndName(snapshot, "src/warn.ts", "warningType");
+    expect(warningType).toBeDefined();
+    expect(
+      snapshot.edges.some(
+        (edge) =>
+          edge.fromId === "file:src/index.ts" &&
+          edge.toId === warningType!.id &&
+          edge.kind === "calls"
+      )
+    ).toBe(true);
+    expect(getDeadCode(snapshot, false).map((symbol) => symbol.id)).not.toContain(
+      warningType!.id
+    );
+    expect(findByName(snapshot, "main")).toBeDefined();
   });
 });

@@ -463,6 +463,32 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
       visit(sourceFile, currentFileId);
     }
 
+    // Importing a module evaluates its module scope. Propagate module-level
+    // reference edges from imported files onto the importing file node so
+    // dead-code reachability can follow values used at module scope even for
+    // side-effect-only imports or modules without exported symbols.
+    const moduleTargets = new Map<string, EdgeRecord[]>();
+    for (const edge of edges) {
+      if (!edge.fromId.startsWith("file:")) continue;
+      if (edge.kind === "imports" || edge.kind === "re_exports") continue;
+      const fromFile = edge.fromId.slice("file:".length);
+      const list = moduleTargets.get(fromFile) ?? [];
+      list.push(edge);
+      moduleTargets.set(fromFile, list);
+    }
+    for (const importEdge of fileImports) {
+      if (importEdge.typeOnly || importEdge.fromFile === importEdge.toFile) continue;
+      for (const edge of moduleTargets.get(importEdge.toFile) ?? []) {
+        addEdge(
+          `file:${importEdge.fromFile}`,
+          edge.toId,
+          edge.kind,
+          edge.file,
+          edge.line
+        );
+      }
+    }
+
     // HOC wrapper edges (memo/forwardRef/fragment wrappers and React.lazy).
     for (const pending of pendingWraps) {
       const internal = unwrapExpression(pending.expression);
