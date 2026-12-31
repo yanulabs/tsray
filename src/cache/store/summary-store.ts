@@ -1,8 +1,10 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { validateSummary } from "../summary.js";
 import type { IndexSnapshot, StalenessState, SymbolRecord } from "../../index/types.js";
+import { getFanCounts } from "../../index/queries.js";
 import { initSummarySchema } from "./schema.js";
 import { kindOrder, parseSummary } from "./summary-utils.js";
+import { runInTransaction } from "./transaction.js";
 import type {
   SummaryCoverage,
   SummaryState,
@@ -201,8 +203,7 @@ export class SummaryStore {
     }
 
     const now = Date.now();
-    this.summaryDb.exec("BEGIN IMMEDIATE");
-    try {
+    runInTransaction(this.summaryDb, () => {
       const upsertCache = this.summaryDb.prepare(`
         INSERT INTO summary_cache (
           content_hash, prompt_version, self_hash, dep_hash, kind, model_id,
@@ -250,15 +251,7 @@ export class SummaryStore {
         );
         results[item.index] = { symbol_id: item.symbol.id, status: "updated" };
       }
-      this.summaryDb.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.summaryDb.exec("ROLLBACK");
-      } catch {
-        // The transaction may already be closed by SQLite.
-      }
-      throw error;
-    }
+    });
 
     return {
       saved: prepared.length,
@@ -301,7 +294,7 @@ export class SummaryStore {
         staleness: state,
         content_hash: symbol.contentHash,
         self_hash: symbol.selfHash,
-        fan_in: 0,
+        fan_in: getFanCounts(snapshot, symbol.id).fanIn,
       });
       if (stale.length >= limit) break;
     }
