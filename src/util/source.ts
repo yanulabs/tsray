@@ -88,32 +88,26 @@ export function extractDoc(node: ts.Node, sourceFile: ts.SourceFile): string {
     .trim();
 }
 
-export function isExportedNode(node: ts.Node): boolean {
+export function hasNodeModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  if (modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
-  if (ts.isVariableDeclaration(node) && node.parent && ts.isVariableDeclarationList(node.parent)) {
-    const statement = node.parent.parent;
-    if (statement && ts.canHaveModifiers(statement)) {
-      return Boolean(
-        ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-      );
-    }
-  }
-  return false;
-}
-
-export function isDefaultExportNode(node: ts.Node): boolean {
-  const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  if (modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) return true;
+  if (modifiers?.some((modifier) => modifier.kind === kind)) return true;
   if (ts.isVariableDeclaration(node) && node.parent && ts.isVariableDeclarationList(node.parent)) {
     const statement = node.parent.parent;
     return Boolean(
       statement &&
         ts.canHaveModifiers(statement) &&
-        ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)
+        ts.getModifiers(statement)?.some((modifier) => modifier.kind === kind)
     );
   }
   return false;
+}
+
+export function isExportedNode(node: ts.Node): boolean {
+  return hasNodeModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+export function isDefaultExportNode(node: ts.Node): boolean {
+  return hasNodeModifier(node, ts.SyntaxKind.DefaultKeyword);
 }
 
 export function isGeneratedSource(sourceFile: ts.SourceFile): boolean {

@@ -327,22 +327,24 @@ export function resolveProject(
 
   const config = loadConfig(root);
   const configSet = new Set<string>();
+  const seenReferences = new Set<string>();
   const addConfig = (configPath: string): void => {
     configSet.add(path.resolve(configPath));
+  };
+  const addReferences = (configPath: string): void => {
+    for (const reference of configReferences(configPath, seenReferences)) {
+      addConfig(reference);
+    }
   };
 
   if (primaryTsconfigPath) addConfig(primaryTsconfigPath);
 
   if (primaryTsconfigPath) {
-    for (const reference of configReferences(primaryTsconfigPath, new Set())) {
-      addConfig(reference);
-    }
+    addReferences(primaryTsconfigPath);
     if (!options.tsconfig && config.includeTestConfigs) {
       for (const sibling of discoverSiblingTestConfigs(primaryTsconfigPath)) {
         addConfig(sibling);
-        for (const reference of configReferences(sibling, new Set())) {
-          addConfig(reference);
-        }
+        addReferences(sibling);
       }
     }
   }
@@ -351,16 +353,14 @@ export function resolveProject(
     const resolved = resolveReferencedTsconfig(path.resolve(root, extraProject));
     if (!resolved) continue;
     addConfig(resolved);
-    for (const reference of configReferences(resolved, new Set())) {
-      addConfig(reference);
-    }
+    addReferences(resolved);
   }
 
   if (!primaryTsconfigPath || options.workspace || isWorkspaceRoot(root)) {
     for (const discovered of discoverWorkspaceConfigs(root, config)) {
       // Prefer leaf project configs. Solution roots are followed through references.
       addConfig(discovered);
-      for (const reference of configReferences(discovered, new Set())) addConfig(reference);
+      addReferences(discovered);
     }
   }
 
