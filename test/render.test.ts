@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import {
@@ -102,6 +102,33 @@ describe("report exporters", () => {
     target.doc = "closes </script> safely";
     const html = exportHtml(snapshot, store);
     expect(html).toContain("closes \\u003c/script> safely");
+  });
+
+  it("builds coverage and symbol-kind counts in one resolution pass", () => {
+    const { snapshot, store } = report();
+    const coverage = store.getCoverage(snapshot);
+    const resolveSpy = vi.spyOn(store, "resolveSummary");
+    const coverageSpy = vi.spyOn(store, "getCoverage");
+    try {
+      const payload = buildReportPayload(snapshot, store);
+      expect(coverageSpy).not.toHaveBeenCalled();
+      expect(resolveSpy).toHaveBeenCalledTimes(snapshot.symbols.size);
+      expect(payload.coverage).toEqual({
+        eligible: coverage.eligible,
+        synced: coverage.synced,
+        soft_stale: coverage.soft_stale,
+        hard_stale: coverage.hard_stale,
+        missing: coverage.missing,
+        not_eligible: coverage.not_eligible,
+        percent: coverage.percent,
+      });
+      expect(payload.metrics.components).toBe(4);
+      expect(payload.metrics.hooks).toBe(1);
+      expect(payload.metrics.contexts).toBe(1);
+    } finally {
+      resolveSpy.mockRestore();
+      coverageSpy.mockRestore();
+    }
   });
 
   it("shares in/out direction handling between DOT and Mermaid dependency exports", () => {

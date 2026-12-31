@@ -29,19 +29,45 @@ export function buildReportPayload(snapshot: IndexSnapshot, store: DualCacheStor
   const cycleMembers = new Set(snapshot.moduleCycles.flat());
   const deadSymbols = getDeadCode(snapshot, false);
   const deadIds = new Set(deadSymbols.map((symbol) => symbol.id));
-  const coverage = store.getCoverage(snapshot);
+  const allSymbols = [...snapshot.symbols.values()];
+  const coveragePayload: ReportCoverage = {
+    eligible: 0,
+    synced: 0,
+    soft_stale: 0,
+    hard_stale: 0,
+    missing: 0,
+    not_eligible: 0,
+    percent: 0,
+  };
+  let components = 0;
+  let hooks = 0;
+  let contexts = 0;
 
   const symbolStates = new Map<string, { state: StalenessState; summary: ReportSummary | null }>();
   const moduleStateBuckets = new Map<
     string,
     { eligible: number; synced: number; soft: number; hard: number; missing: number }
   >();
-  for (const symbol of snapshot.symbols.values()) {
+  for (const symbol of allSymbols) {
     const resolved = store.resolveSummary(symbol, false);
     symbolStates.set(symbol.id, {
       state: resolved.state,
       summary: (resolved.summary as ReportSummary | null) ?? null,
     });
+    if (!symbol.isTest) {
+      if (symbol.kind === "component") components++;
+      else if (symbol.kind === "hook") hooks++;
+      else if (symbol.kind === "context") contexts++;
+    }
+    if (resolved.state === "not_eligible") {
+      coveragePayload.not_eligible++;
+      continue;
+    }
+    coveragePayload.eligible++;
+    if (resolved.state === "synced") coveragePayload.synced++;
+    else if (resolved.state === "soft_stale") coveragePayload.soft_stale++;
+    else if (resolved.state === "hard_stale") coveragePayload.hard_stale++;
+    else if (resolved.state === "missing") coveragePayload.missing++;
     if (!symbol.eligible) continue;
     const bucket = moduleStateBuckets.get(symbol.module) ?? {
       eligible: 0,
@@ -77,7 +103,7 @@ export function buildReportPayload(snapshot: IndexSnapshot, store: DualCacheStor
     incoming.get(edge.toId)!.push(edge.fromId);
   }
 
-  const symbols: ReportSymbol[] = [...snapshot.symbols.values()]
+  const symbols: ReportSymbol[] = allSymbols
     .map((symbol) => {
       const resolved = symbolStates.get(symbol.id);
       const fan = getFanCounts(snapshot, symbol.id);
@@ -200,15 +226,8 @@ export function buildReportPayload(snapshot: IndexSnapshot, store: DualCacheStor
     exported: symbol.exported,
   }));
 
-  const coveragePayload: ReportCoverage = {
-    eligible: coverage.eligible,
-    synced: coverage.synced,
-    soft_stale: coverage.soft_stale,
-    hard_stale: coverage.hard_stale,
-    missing: coverage.missing,
-    not_eligible: coverage.not_eligible,
-    percent: coverage.percent,
-  };
+  coveragePayload.percent =
+    coveragePayload.eligible === 0 ? 0 : Number(((coveragePayload.synced / coveragePayload.eligible) * 100).toFixed(1));
 
   return {
     repo: snapshot.root,
@@ -219,9 +238,9 @@ export function buildReportPayload(snapshot: IndexSnapshot, store: DualCacheStor
     metrics: {
       files: snapshot.filesCount,
       symbols: snapshot.symbols.size,
-      components: [...snapshot.symbols.values()].filter((symbol) => symbol.kind === "component" && !symbol.isTest).length,
-      hooks: [...snapshot.symbols.values()].filter((symbol) => symbol.kind === "hook" && !symbol.isTest).length,
-      contexts: [...snapshot.symbols.values()].filter((symbol) => symbol.kind === "context" && !symbol.isTest).length,
+      components,
+      hooks,
+      contexts,
       edges: snapshot.edges.length,
       modules: snapshot.modules.length,
       cycles: snapshot.moduleCycles.length,
