@@ -10,7 +10,13 @@ import {
   getModuleOverview,
 } from "../../index/queries.js";
 import { exportDot, exportMarkdown, exportMermaid } from "../../render/exporters.js";
-import { compactEdge, paginate } from "../response.js";
+import {
+  compactEdge,
+  graphPaginationFields,
+  pageEnvelope,
+  paginate,
+  paginateGraph,
+} from "../response.js";
 import { boolArg, numberArg, stringArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import {
@@ -169,10 +175,8 @@ export function registerArchitectureTools(context: ToolContext): void {
           modules: modulePage.items.map((module) =>
             compact ? compactModuleSummary(module) : fullModuleSummary(module)
           ),
+          ...pageEnvelope(modulePage),
           total_modules: modulePage.total,
-          offset: modulePage.offset,
-          limit: modulePage.limit,
-          next_offset: modulePage.next_offset,
           module_edges: edgePage.items.map((edge) => compactModuleEdge(edge, compact)),
           total_module_edges: edgePage.total,
           edge_offset: edgePage.offset,
@@ -182,6 +186,7 @@ export function registerArchitectureTools(context: ToolContext): void {
           hotspots: boolArg(args, "summary_only", false)
             ? []
             : getHotspots(snapshot, 20).map(hotspotResult),
+          truncated: modulePage.truncated || edgePage.truncated,
           detail,
         },
         maxChars
@@ -238,10 +243,12 @@ export function registerArchitectureTools(context: ToolContext): void {
           next_dependency_offset: dependencyPage.next_offset,
           hotspots: overview.hotspots.map(hotspotResult),
           files: filePage.items,
+          ...pageEnvelope(filePage),
           total_files: filePage.total,
           file_offset: filePage.offset,
           file_limit: filePage.limit,
           next_file_offset: filePage.next_offset,
+          truncated: filePage.truncated || dependencyPage.truncated,
         },
         maxChars
       );
@@ -287,39 +294,19 @@ export function registerArchitectureTools(context: ToolContext): void {
         );
       }
       const graph = getDependencyGraph(snapshot, { scope, root, depth, direction });
-      const nodePage = paginate(
-        graph.nodes,
-        numberArg(args, "node_offset", 0),
-        numberArg(args, "max_nodes", 500)
-      );
-      const allowed = new Set(nodePage.items.map((node) => node.id));
-      const pageEdges = graph.edges.filter(
-        (edge) => allowed.has(edge.from) && allowed.has(edge.to)
-      );
-      const edgePage = paginate(
-        pageEdges,
-        numberArg(args, "edge_offset", 0),
-        numberArg(args, "max_edges", 2000)
-      );
+      const graphPagination = paginateGraph(graph, {
+        nodeOffset: numberArg(args, "node_offset", 0),
+        nodeLimit: numberArg(args, "max_nodes", 500),
+        edgeOffset: numberArg(args, "edge_offset", 0),
+        edgeLimit: numberArg(args, "max_edges", 2000),
+      });
       return jsonResult(
         {
           scope,
-          nodes: nodePage.items,
-          edges: edgePage.items,
+          nodes: graphPagination.nodePage.items,
+          edges: graphPagination.edgePage.items,
           rank: graph.rank.slice(0, numberArg(args, "rank_limit", 100)),
-          total_nodes: nodePage.total,
-          node_offset: nodePage.offset,
-          node_limit: nodePage.limit,
-          next_node_offset: nodePage.next_offset,
-          total_edges: graph.edges.length,
-          page_total_edges: pageEdges.length,
-          edge_offset: edgePage.offset,
-          edge_limit: edgePage.limit,
-          next_edge_offset: edgePage.next_offset,
-          truncated:
-            nodePage.truncated ||
-            edgePage.truncated ||
-            pageEdges.length !== graph.edges.length,
+          ...graphPaginationFields(graphPagination),
         },
         maxChars
       );
@@ -367,10 +354,8 @@ export function registerArchitectureTools(context: ToolContext): void {
           from,
           to,
           file_imports: page.items,
+          ...pageEnvelope(page),
           total_file_imports: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
           symbol_edges: symbolPage.items.map(compactEdge),
           total_symbol_edges: symbolPage.total,
           symbol_offset: symbolPage.offset,
@@ -380,6 +365,7 @@ export function registerArchitectureTools(context: ToolContext): void {
           symbols: symbolsPage.items,
           total_symbols: symbolsPage.total,
           symbols_truncated: symbolsPage.truncated,
+          truncated: page.truncated || symbolPage.truncated || symbolsPage.truncated,
         },
         numberArg(args, "max_chars", 20_000)
       );

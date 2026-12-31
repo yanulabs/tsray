@@ -116,6 +116,28 @@ async function callJson<T = Record<string, unknown>>(
   return JSON.parse(textOf(result)) as T;
 }
 
+interface StandardPagination {
+  total: number;
+  offset: number;
+  limit: number;
+  next_offset: number | null;
+  truncated: boolean;
+}
+
+function expectStandardPagination(payload: Record<string, unknown>): StandardPagination {
+  expect(payload).toHaveProperty("total");
+  expect(payload).toHaveProperty("offset");
+  expect(payload).toHaveProperty("limit");
+  expect(payload).toHaveProperty("next_offset");
+  expect(payload).toHaveProperty("truncated");
+  expect(typeof payload.total).toBe("number");
+  expect(typeof payload.offset).toBe("number");
+  expect(typeof payload.limit).toBe("number");
+  expect(payload.next_offset === null || typeof payload.next_offset === "number").toBe(true);
+  expect(typeof payload.truncated).toBe("boolean");
+  return payload as unknown as StandardPagination;
+}
+
 describe("MCP tool API regressions", () => {
   it("honors the maxDepth alias on get_impact_analysis", async () => {
     await withClient(async ({ client }) => {
@@ -190,6 +212,150 @@ describe("MCP tool API regressions", () => {
         items: Array<{ id: string; error: string }>;
       }>(client, "get_summary_context", { symbol_id: "does-not-exist" });
       expect(missing.items[0]).toEqual({ id: "does-not-exist", error: "not_found" });
+    });
+  }, 60_000);
+
+  it("includes standard pagination envelopes on every paginated tool", async () => {
+    await withClient(async ({ client }) => {
+      const lookup = expectStandardPagination(
+        await callJson(client, "lookup_symbol", { query: "Button", limit: 1 })
+      );
+      expect(lookup.total).toBeGreaterThan(1);
+      expect(lookup.limit).toBe(1);
+      expect(lookup.next_offset).toBe(1);
+      expect(lookup.truncated).toBe(true);
+
+      const apiSurface = expectStandardPagination(
+        await callJson(client, "get_api_surface", { limit: 1 })
+      );
+      expect(apiSurface.total).toBeGreaterThan(1);
+      expect(apiSurface.next_offset).toBe(1);
+      expect(apiSurface.truncated).toBe(true);
+
+      const references = expectStandardPagination(
+        await callJson(client, "get_references", {
+          symbol_id: "Button",
+          limit: 1,
+        })
+      );
+      expect(references.truncated).toBe(references.next_offset !== null);
+
+      const implementations = expectStandardPagination(
+        await callJson(client, "find_implementations", { limit: 1 })
+      );
+      expect(implementations.truncated).toBe(implementations.next_offset !== null);
+
+      const codebaseMap = await callJson<Record<string, unknown>>(
+        client,
+        "get_codebase_map",
+        { format: "json", top_modules: 1 }
+      );
+      const codebasePagination = expectStandardPagination(codebaseMap);
+      expect(codebasePagination.total).toBe(codebaseMap.total_modules);
+      expect(codebaseMap.offset).toBe(0);
+      expect(codebaseMap.next_offset).toBe(1);
+      expect(codebasePagination.truncated).toBe(true);
+
+      const overview = await callJson<Record<string, unknown>>(
+        client,
+        "get_module_overview",
+        { module: "root", file_limit: 1 }
+      );
+      const overviewPagination = expectStandardPagination(overview);
+      expect(overviewPagination.total).toBe(overview.total_files);
+      expect(overview.offset).toBe(overview.file_offset);
+      expect(overview.limit).toBe(overview.file_limit);
+      expect(overview.next_offset).toBe(overview.next_file_offset);
+      expect(overview.next_offset).toBe(1);
+      expect(overviewPagination.truncated).toBe(true);
+
+      const dependency = await callJson<Record<string, unknown>>(
+        client,
+        "explain_dependency",
+        { from: "root", to: "components", symbol_limit: 1 }
+      );
+      const dependencyPagination = expectStandardPagination(dependency);
+      expect(dependencyPagination.total).toBe(dependency.total_file_imports);
+      expect(dependencyPagination.next_offset).toBe(dependency.next_offset);
+      expect(dependencyPagination.truncated).toBe(
+        dependency.next_offset !== null ||
+          Boolean(dependency.symbol_edges_truncated) ||
+          Boolean(dependency.symbols_truncated)
+      );
+
+      const impact = await callJson<Record<string, unknown>>(
+        client,
+        "get_impact_analysis",
+        { symbol_id: "useTheme" }
+      );
+      const impactPagination = expectStandardPagination(impact);
+      expect(impactPagination.total).toBe(impact.direct_references_count);
+      expect(impactPagination.offset).toBe(impact.direct_offset);
+      expect(impactPagination.limit).toBe(impact.direct_limit);
+      expect(impactPagination.next_offset).toBe(impact.next_direct_offset);
+      expect(impactPagination.truncated).toBe(impact.impact_truncated);
+
+      const dependencyGraph = await callJson<Record<string, unknown>>(
+        client,
+        "get_dependency_graph",
+        { scope: "module", max_nodes: 1 }
+      );
+      const dependencyGraphPagination = expectStandardPagination(dependencyGraph);
+      expect(dependencyGraphPagination.total).toBe(dependencyGraph.total_nodes);
+      expect(dependencyGraphPagination.offset).toBe(dependencyGraph.node_offset);
+      expect(dependencyGraphPagination.limit).toBe(dependencyGraph.node_limit);
+      expect(dependencyGraphPagination.next_offset).toBe(
+        dependencyGraph.next_node_offset
+      );
+
+      const callGraph = await callJson<Record<string, unknown>>(
+        client,
+        "get_call_graph",
+        { symbol_id: "App", max_nodes: 1 }
+      );
+      const callGraphPagination = expectStandardPagination(callGraph);
+      expect(callGraphPagination.total).toBe(callGraph.total_nodes);
+      expect(callGraphPagination.offset).toBe(callGraph.node_offset);
+      expect(callGraphPagination.limit).toBe(callGraph.node_limit);
+      expect(callGraphPagination.next_offset).toBe(callGraph.next_node_offset);
+
+      const componentTree = await callJson<Record<string, unknown>>(
+        client,
+        "get_component_tree",
+        { symbol_id: "App", max_nodes: 1 }
+      );
+      const componentTreePagination = expectStandardPagination(componentTree);
+      expect(componentTreePagination.total).toBe(componentTree.total_nodes);
+      expect(componentTreePagination.offset).toBe(componentTree.node_offset);
+      expect(componentTreePagination.limit).toBe(componentTree.node_limit);
+      expect(componentTreePagination.next_offset).toBe(
+        componentTree.next_node_offset
+      );
+
+      const info = await callJson<Record<string, unknown>>(
+        client,
+        "project_info",
+        { verbose: true, limit: 1 }
+      );
+      const infoPagination = expectStandardPagination(info);
+      expect(infoPagination.total).toBe(info.total_projects);
+      expect(infoPagination.offset).toBe(0);
+      expect(infoPagination.limit).toBe(1);
+      expect(info.next_offset).toBe(info.has_more ? 1 : null);
+      expect(infoPagination.truncated).toBe(info.has_more);
+
+      const summaryContext = await callJson<Record<string, unknown>>(
+        client,
+        "get_summary_context",
+        { symbolId: "sym:src/App.tsx#App", include_source: false }
+      );
+      const summaryPagination = expectStandardPagination(summaryContext);
+      expect(summaryPagination.total).toBe(1);
+      expect(summaryPagination.offset).toBe(0);
+      expect(summaryPagination.limit).toBe(25);
+      expect(summaryPagination.next_offset).toBeNull();
+      expect(summaryPagination.truncated).toBe(false);
+      expect(summaryContext.returned).toBe(1);
     });
   }, 60_000);
 

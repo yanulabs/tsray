@@ -3,7 +3,7 @@ import type { SummaryUpsertEntry } from "../../cache/store.js";
 import { SUMMARY_SCHEMA, isCallableKind } from "../../cache/summary.js";
 import { getFunctionBody } from "../../index/queries.js";
 import type { IndexSnapshot } from "../../index/types.js";
-import { paginate, truncateText } from "../response.js";
+import { pageEnvelope, paginate, truncateText } from "../response.js";
 import { boolArg, numberArg, parseIdList, stringArg, stringArrayArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { compactCoverage } from "../shared/projections.js";
@@ -50,11 +50,7 @@ export function registerSummaryTools(context: ToolContext): void {
       );
       return jsonResult(
         {
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
-          truncated: page.truncated,
+          ...pageEnvelope(page),
           symbols: page.items,
         },
         numberArg(args, "max_chars", 20_000)
@@ -137,11 +133,17 @@ export function registerSummaryTools(context: ToolContext): void {
           }),
         };
       });
+      const total = uniqueIds.length;
+      const returned = items.length;
+      const truncated = total > returned;
       return jsonResult(
         {
-          total: uniqueIds.length,
-          returned: items.length,
-          truncated: uniqueIds.length > items.length,
+          total,
+          offset: 0,
+          limit: 25,
+          next_offset: truncated ? returned : null,
+          returned,
+          truncated,
           items,
         },
         numberArg(args, "max_chars", 60_000)
