@@ -29,6 +29,10 @@ export interface ClientPathOptions {
   platform?: NodeJS.Platform;
 }
 
+function nonEmpty(value: string | undefined): string | undefined {
+  return value !== undefined && value.length > 0 ? value : undefined;
+}
+
 function defaults(options: ClientPathOptions): {
   home: string;
   configHome: string;
@@ -36,12 +40,20 @@ function defaults(options: ClientPathOptions): {
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
 } {
-  const home = options.home ?? os.homedir();
+  const env = options.env ?? process.env;
+  const home =
+    options.home ??
+    nonEmpty(env.HOME) ??
+    nonEmpty(env.USERPROFILE) ??
+    os.homedir();
   return {
     home,
-    configHome: options.configHome ?? options.env?.XDG_CONFIG_HOME ?? path.join(home, ".config"),
+    configHome:
+      nonEmpty(options.configHome) ??
+      nonEmpty(env.XDG_CONFIG_HOME) ??
+      path.join(home, ".config"),
     projectRoot: path.resolve(options.projectRoot ?? process.cwd()),
-    env: options.env ?? process.env,
+    env,
     platform: options.platform ?? process.platform,
   };
 }
@@ -78,15 +90,18 @@ export function getMcpConfigPath(
     }
   }
 
+  const opencodeConfig = nonEmpty(env.OPENCODE_CONFIG);
+  const claudeConfigDir = nonEmpty(env.CLAUDE_CONFIG_DIR);
+  const codexHome = nonEmpty(env.CODEX_HOME);
   switch (target) {
     case "opencode":
-      return env.OPENCODE_CONFIG
-        ? path.resolve(expandHome(env.OPENCODE_CONFIG, home))
+      return opencodeConfig
+        ? path.resolve(expandHome(opencodeConfig, home))
         : path.join(configHome, "opencode", "opencode.json");
     case "claude":
-      return path.join(env.CLAUDE_CONFIG_DIR ?? home, ".claude.json");
+      return path.join(claudeConfigDir ?? home, ".claude.json");
     case "codex":
-      return path.join(env.CODEX_HOME ?? path.join(home, ".codex"), "config.toml");
+      return path.join(codexHome ?? path.join(home, ".codex"), "config.toml");
     case "cursor":
       return path.join(home, ".cursor", "mcp.json");
     case "gemini":
@@ -121,13 +136,15 @@ export function getSkillBasePath(
     }
   }
 
+  const claudeConfigDir = nonEmpty(env.CLAUDE_CONFIG_DIR);
+  const codexHome = nonEmpty(env.CODEX_HOME);
   switch (target) {
     case "opencode":
       return path.join(configHome, "opencode", "skills");
     case "claude":
-      return path.join(env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"), "skills");
+      return path.join(claudeConfigDir ?? path.join(home, ".claude"), "skills");
     case "codex":
-      return path.join(env.CODEX_HOME ?? path.join(home, ".codex"), "skills");
+      return path.join(codexHome ?? path.join(home, ".codex"), "skills");
     case "cursor":
       return path.join(home, ".cursor", "skills");
     case "gemini":
@@ -200,13 +217,24 @@ export function expandHome(raw: string, home: string): string {
 
 export function commandExists(command: string, options: ClientPathOptions = {}): boolean {
   const { env, platform } = defaults(options);
-  const pathValue = env.PATH ?? "";
-  const suffixes = platform === "win32" ? (env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM").split(";") : [""];
-  for (const directory of pathValue.split(path.delimiter)) {
+  const pathValue =
+    platform === "win32"
+      ? nonEmpty(env.Path) ??
+        nonEmpty(env.PATH) ??
+        Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ??
+        ""
+      : env.PATH ?? "";
+  const delimiter = platform === "win32" ? ";" : ":";
+  const suffixes =
+    platform === "win32"
+      ? (nonEmpty(env.PATHEXT) ?? ".EXE;.CMD;.BAT;.COM").split(";")
+      : [""];
+  for (const directory of pathValue.split(delimiter)) {
     if (!directory) continue;
     for (const suffix of suffixes) {
       const candidate = path.join(directory, `${command}${suffix}`);
       try {
+        if (!fs.statSync(candidate).isFile()) continue;
         fs.accessSync(candidate, fs.constants.X_OK);
         return true;
       } catch {
@@ -233,17 +261,17 @@ export function isTargetDetected(
         commandExists("opencode", options)
       );
     case "claude": {
-      const claudeDir = env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude");
+      const claudeDir = nonEmpty(env.CLAUDE_CONFIG_DIR) ?? path.join(home, ".claude");
       return (
         exists(claudeDir) ||
-        exists(path.join(claudeDir, ".claude.json")) ||
+        exists(getMcpConfigPath("claude", "global", options)) ||
         exists(path.join(projectRoot, ".mcp.json")) ||
         exists(path.join(projectRoot, ".claude")) ||
         commandExists("claude", options)
       );
     }
     case "codex": {
-      const codexHome = env.CODEX_HOME ?? path.join(home, ".codex");
+      const codexHome = nonEmpty(env.CODEX_HOME) ?? path.join(home, ".codex");
       return (
         exists(codexHome) ||
         exists(path.join(projectRoot, ".codex")) ||

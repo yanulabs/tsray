@@ -5,13 +5,14 @@ import { hasJson, loadJson } from "./json.js";
 
 export function inferConfigFormat(file: string): ConfigFormat {
   const normalized = file.replace(/\\/g, "/");
-  if (/(^|\/)opencode\.jsonc?$/.test(normalized)) return "opencode";
-  if (normalized.endsWith("config.toml")) return "codex";
-  if (normalized.endsWith("mcp_config.json")) return "antigravity";
-  if (normalized.endsWith(".mcp.json") || normalized.endsWith("claude.json")) return "claude";
-  if (normalized.includes("/.cursor/")) return "cursor";
-  if (normalized.includes("/.gemini/")) return "gemini";
-  if (normalized.includes("/.agents/")) return "agents";
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (/^opencode\.jsonc?$/.test(base)) return "opencode";
+  if (base === "config.toml") return "codex";
+  if (base === "mcp_config.json") return "antigravity";
+  if (base === ".mcp.json" || base === ".claude.json" || base === "claude.json") return "claude";
+  if (/(^|\/)\.cursor\//.test(normalized)) return "cursor";
+  if (/(^|\/)\.gemini\//.test(normalized)) return "gemini";
+  if (/(^|\/)\.agents\//.test(normalized)) return "agents";
   return "generic";
 }
 

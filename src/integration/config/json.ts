@@ -67,6 +67,7 @@ export function jsonEntry(format: ConfigFormat, command: McpCommand, pinnedCwd?:
   return {
     command: command.command,
     args: command.args,
+    ...(command.cwd ? { cwd: command.cwd } : {}),
   };
 }
 
@@ -74,7 +75,7 @@ export function installJson(data: JsonObject, format: ConfigFormat, name: string
   if (format === "opencode") {
     const mcp = objectChild(data, "mcp");
     const servers = objectChild(mcp, "servers");
-    delete mcp[name];
+    if (name !== "servers") delete mcp[name];
     servers[name] = jsonEntry(format, command, pinnedCwd);
     if (!("$schema" in data)) {
       const ordered = { $schema: "https://opencode.ai/config.json", ...data };
@@ -98,7 +99,7 @@ export function removeJson(data: JsonObject, format: ConfigFormat, name: string)
       removed = true;
       if (Object.keys(servers).length === 0) delete mcp.servers;
     }
-    if (name in mcp) {
+    if (name !== "servers" && name in mcp) {
       delete mcp[name];
       removed = true;
     }
@@ -116,7 +117,10 @@ export function hasJson(data: JsonObject, format: ConfigFormat, name: string): b
   if (format === "opencode") {
     const mcp = data.mcp;
     if (!isObject(mcp)) return false;
-    return (isObject(mcp.servers) && name in mcp.servers) || name in mcp;
+    return (
+      (isObject(mcp.servers) && name in mcp.servers) ||
+      (name !== "servers" && name in mcp)
+    );
   }
   const servers = data.mcpServers;
   return isObject(servers) && name in servers;

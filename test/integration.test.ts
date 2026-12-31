@@ -12,9 +12,11 @@ import {
   validateServerName,
 } from "../src/integration/config.js";
 import {
+  commandExists,
   configLocationForTarget,
   getMcpConfigPath,
   getSkillBasePath,
+  isTargetDetected,
   openCodeJsoncSibling,
 } from "../src/integration/clients.js";
 import {
@@ -219,6 +221,77 @@ describe("MCP JSON configuration", () => {
       /invalid JSON/
     );
   });
+
+  it("writes cwd for cursor, gemini, and generic entries", () => {
+    const root = temporary();
+    for (const format of ["cursor", "gemini", "generic"] as const) {
+      const file = path.join(root, `${format}.json`);
+      applyMcpConfig(
+        { format, path: file },
+        "install",
+        "tsray",
+        { ...command, cwd: "/workspace" }
+      );
+      const entry = (readJson(file).mcpServers as Record<string, Record<string, unknown>>).tsray;
+      expect(entry).toEqual({
+        command: command.command,
+        args: command.args,
+        cwd: "/workspace",
+      });
+    }
+  });
+
+  it("handles OpenCode servers named servers without deleting the servers container", () => {
+    const root = temporary();
+    const file = path.join(root, "opencode.json");
+    writeJson(file, {
+      theme: "dark",
+      mcp: {
+        servers: { other: { type: "local", command: ["other"] } },
+        timeout: { startup: 45000 },
+      },
+    });
+
+    const installed = applyMcpConfig({ format: "opencode", path: file }, "install", "servers", command);
+    expect(installed.result).toBe("installed");
+    expect(isMcpConfigured({ format: "opencode", path: file }, "servers")).toBe(true);
+    const withServers = readJson(file) as {
+      mcp: { servers: Record<string, unknown>; timeout: unknown };
+    };
+    expect(withServers.mcp.servers).toEqual({
+      other: { type: "local", command: ["other"] },
+      servers: { type: "local", command: [command.command, ...command.args] },
+    });
+    expect(withServers.mcp.timeout).toEqual({ startup: 45000 });
+
+    const second = applyMcpConfig({ format: "opencode", path: file }, "install", "servers", command);
+    expect(second.result).toBe("already_installed");
+
+    const removed = applyMcpConfig({ format: "opencode", path: file }, "uninstall", "servers", command);
+    expect(removed.result).toBe("removed");
+    expect(isMcpConfigured({ format: "opencode", path: file }, "servers")).toBe(false);
+    const after = readJson(file) as {
+      mcp: { servers: Record<string, unknown>; timeout: unknown };
+    };
+    expect(after.mcp.servers).toEqual({ other: { type: "local", command: ["other"] } });
+    expect(after.mcp.timeout).toEqual({ startup: 45000 });
+
+    const untouched = path.join(root, "untouched.json");
+    writeJson(untouched, {
+      mcp: { servers: { other: { type: "local", command: ["other"] } } },
+    });
+    const missing = applyMcpConfig({ format: "opencode", path: untouched }, "uninstall", "servers", command);
+    expect(missing.result).toBe("not_configured");
+    expect(readJson(untouched).mcp).toEqual({
+      servers: { other: { type: "local", command: ["other"] } },
+    });
+
+    const last = path.join(root, "last.json");
+    writeJson(last, { mcp: { servers: { servers: { type: "local", command: ["old"] } } } });
+    const removedLast = applyMcpConfig({ format: "opencode", path: last }, "uninstall", "servers", command);
+    expect(removedLast.result).toBe("removed");
+    expect(readJson(last).mcp).toBeUndefined();
+  });
 });
 
 describe("Codex TOML configuration", () => {
@@ -285,12 +358,84 @@ describe("client paths and validation", () => {
     expect(getSkillBasePath("agents", "project", options)).toBe("/repo/.agents/skills");
   });
 
+  it("reads process.env XDG_CONFIG_HOME and treats empty XDG values as unset", () => {
+    const previous = process.env.XDG_CONFIG_HOME;
+    try {
+      process.env.XDG_CONFIG_HOME = "/tmp/tsray-xdg";
+      expect(getMcpConfigPath("opencode", "global", { home: "/home/test" })).toBe(
+        path.join("/tmp/tsray-xdg", "opencode", "opencode.json")
+      );
+      process.env.XDG_CONFIG_HOME = "";
+      expect(getMcpConfigPath("opencode", "global", { home: "/home/test" })).toBe(
+        path.join("/home/test", ".config", "opencode", "opencode.json")
+      );
+    } finally {
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previous;
+    }
+    expect(
+      getMcpConfigPath("opencode", "global", {
+        home: "/home/test",
+        env: { XDG_CONFIG_HOME: "" },
+      })
+    ).toBe(path.join("/home/test", ".config", "opencode", "opencode.json"));
+  });
+
+  it("checks executable files with platform-aware PATH parsing", () => {
+    const root = temporary();
+    const first = path.join(root, "first");
+    const second = path.join(root, "second");
+    const winDir = path.join(root, "win");
+    fs.mkdirSync(path.join(first, "fakecmd"), { recursive: true });
+    fs.chmodSync(path.join(first, "fakecmd"), 0o755);
+    fs.mkdirSync(second, { recursive: true });
+    fs.writeFileSync(path.join(second, "realcmd"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.chmodSync(path.join(second, "realcmd"), 0o755);
+    fs.mkdirSync(winDir, { recursive: true });
+    fs.writeFileSync(path.join(winDir, "wincmd.EXE"), "binary", { mode: 0o755 });
+    fs.chmodSync(path.join(winDir, "wincmd.EXE"), 0o755);
+
+    expect(commandExists("fakecmd", { env: { PATH: first }, platform: "linux" })).toBe(false);
+    expect(commandExists("realcmd", { env: { PATH: `${first}:${second}` }, platform: "linux" })).toBe(true);
+    expect(commandExists("realcmd", { env: { PATH: first }, platform: "linux" })).toBe(false);
+    expect(
+      commandExists("wincmd", {
+        env: { Path: `${first};${winDir}`, PATHEXT: ".EXE" },
+        platform: "win32",
+      })
+    ).toBe(true);
+  });
+
+  it("detects Claude from the global .claude.json path and isolation options", () => {
+    const root = temporary();
+    const home = path.join(root, "home");
+    const project = path.join(root, "project");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(project, { recursive: true });
+    const options = {
+      home,
+      projectRoot: project,
+      env: { PATH: "", HOME: home },
+      platform: "linux" as const,
+    };
+    expect(isTargetDetected("claude", options)).toBe(false);
+    fs.writeFileSync(path.join(home, ".claude.json"), "{}\n");
+    expect(isTargetDetected("claude", options)).toBe(true);
+  });
+
   it("infers formats and detects OpenCode JSONC siblings", () => {
     expect(inferConfigFormat("/repo/opencode.json")).toBe("opencode");
     expect(inferConfigFormat("/repo/.codex/config.toml")).toBe("codex");
     expect(inferConfigFormat("/repo/.agents/mcp_config.json")).toBe("antigravity");
     expect(inferConfigFormat("/repo/.mcp.json")).toBe("claude");
+    expect(inferConfigFormat("/repo/.claude.json")).toBe("claude");
     expect(inferConfigFormat("/repo/custom.json")).toBe("generic");
+    expect(inferConfigFormat(".cursor/mcp.json")).toBe("cursor");
+    expect(inferConfigFormat("./.cursor/mcp.json")).toBe("cursor");
+    expect(inferConfigFormat("my-config.toml")).toBe("generic");
+    expect(inferConfigFormat("/repo/my-config.toml")).toBe("generic");
+    expect(inferConfigFormat("my-claude.json")).toBe("generic");
+    expect(inferConfigFormat("my-mcp_config.json")).toBe("generic");
 
     const root = temporary();
     const jsonc = path.join(root, "opencode.jsonc");
@@ -335,5 +480,36 @@ describe("skill installation", () => {
     expect(applySkill("install", dryDestination, { source, dryRun: true }).result).toBe("installed");
     expect(fs.existsSync(dryDestination)).toBe(false);
     expect(applySkill("install", source, { source }).result).toBe("skipped_source");
+  });
+
+  it("distinguishes broken symlinks and tolerates missing sources for status and uninstall", () => {
+    const root = temporary();
+    const source = path.join(root, "source");
+    fs.mkdirSync(source);
+    fs.writeFileSync(path.join(source, "SKILL.md"), "---\nname: test\n---\n");
+    const missingSource = path.join(root, "does-not-exist");
+    const destination = skillDestination(path.join(root, "skills"), "tsray");
+
+    expect(applySkill("status", destination, { source: missingSource }).result).toBe("not_installed");
+    applySkill("install", destination, { source, mode: "copy" });
+    const statusMissing = applySkill("status", destination, { source: missingSource });
+    expect(statusMissing.result).toBe("installed");
+    expect(statusMissing.source).toBeNull();
+    expect(applySkill("uninstall", destination, { source: missingSource, dryRun: true }).result).toBe(
+      "removed"
+    );
+    expect(applySkill("uninstall", destination, { source: missingSource }).result).toBe("removed");
+
+    const broken = skillDestination(path.join(root, "broken"), "tsray");
+    fs.mkdirSync(path.dirname(broken), { recursive: true });
+    fs.symlinkSync(path.join(root, "missing-target"), broken);
+    expect(skillStatus(broken)).toBe("broken_symlink");
+    const brokenStatus = applySkill("status", broken, { source: missingSource });
+    expect(brokenStatus.result).toBe("broken_symlink");
+    expect(brokenStatus.source).toBeNull();
+    expect(applySkill("uninstall", broken, { source: missingSource }).result).toBe("removed");
+    expect(() => fs.lstatSync(broken)).toThrow();
+
+    expect(() => applySkill("install", destination, { source: missingSource })).toThrow(ConfigError);
   });
 });
