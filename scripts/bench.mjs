@@ -93,11 +93,14 @@ function parsePositiveInteger(flag, value) {
 
 function npmInvocation(args) {
   const npmCli = process.env.npm_execpath;
-  if (npmCli) return { command: process.execPath, args: [npmCli, ...args] };
-  return {
-    command: process.platform === "win32" ? "npm.cmd" : "npm",
-    args,
-  };
+  if (npmCli) {
+    return { command: process.execPath, args: [npmCli, ...args], shell: false };
+  }
+  if (process.platform === "win32") {
+    // Node >= 22 refuses to spawn .cmd files without a shell (EINVAL).
+    return { command: "npm.cmd", args, shell: true };
+  }
+  return { command: "npm", args, shell: false };
 }
 
 function runCommand(command, args, options = {}) {
@@ -118,8 +121,8 @@ function runCommand(command, args, options = {}) {
 }
 
 function runNpm(args, cwd) {
-  const invocation = npmInvocation(args);
-  return runCommand(invocation.command, invocation.args, { cwd });
+  const { command, args: commandArgs, shell } = npmInvocation(args);
+  return runCommand(command, commandArgs, shell ? { cwd, shell } : { cwd });
 }
 
 function git(args, options = {}) {
@@ -476,10 +479,21 @@ async function main() {
       return;
     }
     if (nodeModulesLinked && baseDir) {
+      const linkPath = path.join(baseDir, "node_modules");
       try {
-        fs.unlinkSync(path.join(baseDir, "node_modules"));
-      } catch {
-        // Already removed by git worktree cleanup.
+        if (process.platform === "win32") {
+          // Windows junctions are directory links; rmdir detaches the link
+          // without recursing into the shared node_modules target.
+          fs.rmdirSync(linkPath);
+        } else {
+          fs.unlinkSync(linkPath);
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          process.stderr.write(
+            `[bench] warning: could not remove ${linkPath}: ${error instanceof Error ? error.message : String(error)}\n`
+          );
+        }
       }
     }
     if (worktreeAdded && baseDir) {
