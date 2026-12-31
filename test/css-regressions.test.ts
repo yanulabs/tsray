@@ -697,6 +697,46 @@ img.a, svg.b { display: inline; width: 10px; }
   });
 });
 
+describe("CSS PR #93 regressions", () => {
+  it("resolves cascade queries through :global() and :local() selector arguments", () => {
+    const analysis = analyzeCssFiles({
+      "selectors.css": `:global(.card) { color: red; }
+:local(.card) { color: blue; }
+.a :global(.card) { background: white; }
+`,
+    });
+
+    const cardColor = resolveCascade(analysis, ".card", "color").color!;
+    expect(cardColor.map((entry) => entry.selector)).toEqual([
+      ":global(.card)",
+      ":local(.card)",
+    ]);
+    expect(cardColor.at(-1)).toMatchObject({ value: "blue", winner: true });
+
+    const cardBackground = resolveCascade(
+      analysis,
+      ".card",
+      "background"
+    ).background!;
+    expect(cardBackground.map((entry) => entry.selector)).toEqual([
+      ".a :global(.card)",
+    ]);
+    expect(cardBackground.at(-1)).toMatchObject({
+      value: "white",
+      winner: true,
+    });
+
+    const complex = resolveCascade(
+      analysis,
+      ".a .card",
+      "background"
+    ).background!;
+    expect(complex.map((entry) => entry.selector)).toEqual([
+      ".a :global(.card)",
+    ]);
+  });
+});
+
 describe("CSS issue #80 item 7 regressions", () => {
   it("reports conditional and unconditional cascade winners separately", () => {
     const analysis = analyzeCssFiles({

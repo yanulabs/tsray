@@ -3,7 +3,7 @@ import type { CssNode, PseudoClassSelector, Selector } from "css-tree";
 import { classNamesMatch } from "./class-names.js";
 import { normalizeCssFilePath } from "./paths.js";
 import { normalizePropertyName } from "./property-name.js";
-import { compareSpecificity } from "./selectors.js";
+import { compareSpecificity, parsePseudoArgument } from "./selectors.js";
 import type { CssAnalysis, CssSpecificity } from "./types.js";
 
 function matchesCssFile(candidate: string | null, fileFilter?: string, root?: string): boolean {
@@ -113,17 +113,15 @@ function addPseudoArgumentTokens(
   tokens: Set<string>,
   hasPseudoElement: { value: boolean }
 ): void {
-  if (!node.children) return;
-  for (const child of node.children) {
-    if (child.type !== "SelectorList") continue;
-    for (const selector of child.children) {
-      if (selector.type !== "Selector") continue;
-      const nested = shapeFromSelector(selector);
-      const subject = nested.compounds[nested.compounds.length - 1];
-      if (!subject) continue;
-      for (const token of subject.tokens) tokens.add(token);
-      if (subject.hasPseudoElement) hasPseudoElement.value = true;
-    }
+  const argument = parsePseudoArgument(node);
+  if (!argument) return;
+  for (const selector of argument.children) {
+    if (selector.type !== "Selector") continue;
+    const nested = shapeFromSelector(selector);
+    const subject = nested.compounds[nested.compounds.length - 1];
+    if (!subject) continue;
+    for (const token of subject.tokens) tokens.add(token);
+    if (subject.hasPseudoElement) hasPseudoElement.value = true;
   }
 }
 

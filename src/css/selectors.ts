@@ -34,7 +34,7 @@ function childrenOf(node: CssNode): CssNode[] {
 }
 
 /** Parse a CSS Modules `:global(...)` / `:local(...)` argument as a selector list. */
-function parsePseudoArgument(node: {
+export function parsePseudoArgument(node: {
   type: "PseudoClassSelector" | "PseudoElementSelector";
   children: csstree.List<CssNode> | null;
 }): SelectorList | null {
