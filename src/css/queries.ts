@@ -1,16 +1,17 @@
 import * as csstree from "css-tree";
-import type { Selector } from "css-tree";
+import type { CssNode, PseudoClassSelector, Selector } from "css-tree";
 import { classNamesMatch } from "./class-names.js";
-import { relativePosix } from "./paths.js";
+import { normalizeCssFilePath } from "./paths.js";
+import { normalizePropertyName } from "./property-name.js";
 import { compareSpecificity } from "./selectors.js";
 import type { CssAnalysis, CssSpecificity } from "./types.js";
 
 function matchesCssFile(candidate: string | null, fileFilter?: string, root?: string): boolean {
   if (!fileFilter) return true;
   if (!candidate) return false;
-  const filter = fileFilter.replace(/\\/g, "/").replace(/^\.\//, "");
+  const filter = normalizeCssFilePath(fileFilter, root);
   if (!filter) return true;
-  const normalized = (root ? relativePosix(root, candidate) : candidate).replace(/\\/g, "/");
+  const normalized = normalizeCssFilePath(candidate, root);
   return normalized === filter || normalized.endsWith(`/${filter}`);
 }
 
@@ -53,6 +54,9 @@ function compareCascade(a: CascadeCandidate, b: CascadeCandidate): number {
 
 export interface CssCascadeEntry {
   winner: boolean;
+  /** Highest-priority matching rule without @media/@supports/@container conditions. */
+  unconditional_winner: boolean;
+  conditional: boolean;
   value: string;
   important: boolean;
   selector: string;
@@ -86,47 +90,168 @@ function selectorMatches(selector: string, query: string): boolean {
   return pattern.test(selector);
 }
 
-function subjectOfSelector(selector: string): {
-  text: string;
+interface SelectorCompound {
+  tokens: Set<string>;
   hasPseudoElement: boolean;
-} | null {
-  let parsed: Selector;
+}
+
+interface SelectorShape {
+  compounds: SelectorCompound[];
+  combinators: string[];
+}
+
+const PSEUDO_ARGUMENT_SELECTOR_CLASSES = new Set([
+  "is",
+  "where",
+  "matches",
+  "global",
+  "local",
+]);
+
+function addPseudoArgumentTokens(
+  node: PseudoClassSelector,
+  tokens: Set<string>,
+  hasPseudoElement: { value: boolean }
+): void {
+  if (!node.children) return;
+  for (const child of node.children) {
+    if (child.type !== "SelectorList") continue;
+    for (const selector of child.children) {
+      if (selector.type !== "Selector") continue;
+      const nested = shapeFromSelector(selector);
+      const subject = nested.compounds[nested.compounds.length - 1];
+      if (!subject) continue;
+      for (const token of subject.tokens) tokens.add(token);
+      if (subject.hasPseudoElement) hasPseudoElement.value = true;
+    }
+  }
+}
+
+function collectCompoundTokens(
+  nodes: readonly CssNode[],
+  tokens: Set<string>,
+  hasPseudoElement: { value: boolean }
+): void {
+  for (const node of nodes) {
+    switch (node.type) {
+      case "IdSelector":
+        tokens.add(`id:${csstree.ident.decode(node.name)}`);
+        break;
+      case "ClassSelector":
+        tokens.add(`class:${csstree.ident.decode(node.name)}`);
+        break;
+      case "AttributeSelector":
+        tokens.add(`attr:${csstree.generate(node).replace(/\s+/g, " ").trim()}`);
+        break;
+      case "TypeSelector": {
+        const name = csstree.ident.decode(node.name).toLowerCase();
+        if (name !== "*" && !name.endsWith("|*")) {
+          tokens.add(`type:${name}`);
+        }
+        break;
+      }
+      case "PseudoElementSelector": {
+        hasPseudoElement.value = true;
+        const name = node.name.toLowerCase();
+        tokens.add(`pseudo-element:${name}`);
+        break;
+      }
+      case "PseudoClassSelector": {
+        const name = node.name.toLowerCase();
+        tokens.add(`pseudo:${name}`);
+        // :not()/:has() describe conditions outside the subject token and must
+        // not make the subject match classes mentioned in their arguments.
+        if (PSEUDO_ARGUMENT_SELECTOR_CLASSES.has(name)) {
+          addPseudoArgumentTokens(node, tokens, hasPseudoElement);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+function shapeFromSelector(selector: Selector): SelectorShape {
+  const compounds: SelectorCompound[] = [];
+  const combinators: string[] = [];
+  let current: CssNode[] = [];
+  const flush = (): void => {
+    if (current.length === 0) return;
+    const tokens = new Set<string>();
+    const hasPseudoElement = { value: false };
+    collectCompoundTokens(current, tokens, hasPseudoElement);
+    compounds.push({ tokens, hasPseudoElement: hasPseudoElement.value });
+    current = [];
+  };
+
+  for (const child of selector.children) {
+    if (child.type === "Combinator") {
+      flush();
+      const combinator =
+        child.name === " " ? " " : child.name.trim() || " ";
+      combinators.push(combinator);
+    } else {
+      current.push(child);
+    }
+  }
+  flush();
+  return { compounds, combinators };
+}
+
+function parseSelectorShape(selector: string): SelectorShape | null {
   try {
-    const node = csstree.parse(selector, { context: "selector" });
+    const node = csstree.parse(selector.trim(), { context: "selector" });
     if (node.type !== "Selector") return null;
-    parsed = node;
+    return shapeFromSelector(node);
   } catch {
     return null;
   }
+}
 
-  const nodes = parsed.children.toArray();
-  let start = 0;
-  for (let index = nodes.length - 1; index >= 0; index--) {
-    if (nodes[index]!.type === "Combinator") {
-      start = index + 1;
-      break;
-    }
+function compoundMatches(rule: SelectorCompound, query: SelectorCompound): boolean {
+  if (rule.hasPseudoElement && !query.hasPseudoElement) return false;
+  for (const token of query.tokens) {
+    if (!rule.tokens.has(token)) return false;
   }
-  const subject = nodes.slice(start);
-  const text = subject.map((node) => csstree.generate(node)).join("").trim();
-  return {
-    // CSS selectors escape characters such as `:` and `[` that are legal in
-    // Tailwind class names. Compare decoded identifiers to TypeScript strings.
-    text: csstree.ident.decode(text),
-    hasPseudoElement: subject.some((node) => node.type === "PseudoElementSelector"),
-  };
+  return true;
+}
+
+function combinatorMatches(rule: string, query: string): boolean {
+  if (rule === query) return true;
+  // A descendant query matches a direct child relation too.
+  return query === " " && rule === ">";
+}
+
+function selectorShapeMatches(rule: SelectorShape, query: SelectorShape): boolean {
+  const queryCount = query.compounds.length;
+  const ruleCount = rule.compounds.length;
+  if (queryCount === 0 || queryCount > ruleCount) return false;
+
+  const offset = ruleCount - queryCount;
+  for (let index = 0; index < queryCount; index++) {
+    const ruleCompound = rule.compounds[offset + index]!;
+    const queryCompound = query.compounds[index]!;
+    if (!compoundMatches(ruleCompound, queryCompound)) return false;
+  }
+  for (let index = 0; index < query.combinators.length; index++) {
+    const ruleCombinator = rule.combinators[offset + index];
+    if (!ruleCombinator) return false;
+    if (!combinatorMatches(ruleCombinator, query.combinators[index]!)) return false;
+  }
+  return true;
 }
 
 /**
  * Cascade only applies to the selector's subject (the rightmost compound).
- * `.parent .card` styles the child, not `.parent`, so it must not participate
- * when resolving properties on `.card`.
+ * Complex queries match a suffix of the rule selector, while pseudo-class
+ * arguments such as :not()/:has() never make the subject match.
  */
 function subjectMatches(selector: string, query: string): boolean {
-  const subject = subjectOfSelector(selector);
-  if (!subject) return selectorMatches(selector, query);
-  if (subject.hasPseudoElement && !query.includes("::")) return false;
-  return selectorMatches(subject.text, query);
+  const rule = parseSelectorShape(selector);
+  const parsedQuery = parseSelectorShape(query);
+  if (rule && parsedQuery) return selectorShapeMatches(rule, parsedQuery);
+  return selectorMatches(selector, query);
 }
 
 export function resolveCascade(
@@ -139,14 +264,19 @@ export function resolveCascade(
     string,
     Array<{ entry: CssCascadeEntry; candidate: CascadeCandidate }>
   >();
+  const requestedProperty = property ? normalizePropertyName(property) : undefined;
 
   for (const rule of analysis.rules) {
     if (!matchesCssFile(rule.file, file)) continue;
     if (!subjectMatches(rule.selector, selectorQuery)) continue;
     for (const declaration of rule.declarations) {
-      if (property && declaration.property !== property) continue;
+      const declarationProperty = normalizePropertyName(declaration.property);
+      if (requestedProperty && declarationProperty !== requestedProperty) continue;
+      const conditional = rule.conditions.length > 0;
       const entry: CssCascadeEntry = {
         winner: false,
+        unconditional_winner: false,
+        conditional,
         value: declaration.value,
         important: declaration.important,
         selector: rule.selector,
@@ -170,9 +300,9 @@ export function resolveCascade(
         sourceOrder: rule.sourceOrder,
         ruleId: rule.id,
       };
-      const list = byProperty.get(declaration.property) ?? [];
+      const list = byProperty.get(declarationProperty) ?? [];
       list.push({ entry, candidate });
-      byProperty.set(declaration.property, list);
+      byProperty.set(declarationProperty, list);
     }
   }
 
@@ -182,6 +312,15 @@ export function resolveCascade(
     list.sort((a, b) => compareCascade(a.candidate, b.candidate));
     const winner = list[list.length - 1]?.entry;
     if (winner) winner.winner = true;
+    // Conditional rules (@media/@supports/@container) can hide the default
+    // winner, so surface the best unconditional rule separately.
+    for (let index = list.length - 1; index >= 0; index--) {
+      const entry = list[index]!.entry;
+      if (!entry.conditional) {
+        entry.unconditional_winner = true;
+        break;
+      }
+    }
     result[propertyName] = list.map((item) => item.entry);
   }
   return result;
@@ -314,13 +453,26 @@ export function resolveCssImpact(
       is_module: rule.isModule,
     }));
 
+  // Global bindings have no target file; they apply to a plain stylesheet (or
+  // :global rule) when the file filter matches a rule defining this class.
+  const hasGlobalRuleMatch = analysis.rules.some(
+    (rule) =>
+      matchesCssFile(rule.file, file, analysis.root) &&
+      rule.classes.some(
+        (binding) =>
+          classNamesMatch(binding.name, className) &&
+          (!rule.isModule || binding.isGlobal)
+      )
+  );
   const components = analysis.bindings
-    .filter(
-      (binding) =>
-        binding.resolutionKind !== "dynamic-unresolved" &&
-        classNamesMatch(binding.className, className) &&
-        matchesCssFile(binding.targetCssFile, file, analysis.root)
-    )
+    .filter((binding) => {
+      if (binding.resolutionKind === "dynamic-unresolved") return false;
+      if (!classNamesMatch(binding.className, className)) return false;
+      if (binding.targetCssFile === null) {
+        return !file || hasGlobalRuleMatch;
+      }
+      return matchesCssFile(binding.targetCssFile, file, analysis.root);
+    })
     .map((binding) => ({
       ts_file: binding.tsFile,
       line: binding.line,
