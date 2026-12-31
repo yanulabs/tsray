@@ -12,6 +12,12 @@ updates:
       npm-dependencies:
         patterns:
           - "*"
+    ignore:
+      # typescript-eslint 8.x requires typescript >=4.8.4 <6.1.0; the indexer
+      # also targets the TypeScript 5.x compiler API.
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: npm
     directory: /web
