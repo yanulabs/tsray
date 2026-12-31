@@ -26,6 +26,34 @@ function slug(value: string): string {
   );
 }
 
+export type ExportScope = "module" | "file" | "symbol";
+
+export function parseExportScope(
+  value: string | boolean | undefined
+): ExportScope {
+  const scope = stringValue(value) ?? "module";
+  if (scope !== "module" && scope !== "file" && scope !== "symbol") {
+    throw new UsageError(
+      `Invalid --scope: ${scope} (valid scopes: module, file, symbol)`
+    );
+  }
+  return scope;
+}
+
+export function parseExportDepth(
+  value: string | boolean | undefined
+): number {
+  const text = stringValue(value);
+  if (text === undefined) return 2;
+  const depth = Number(text);
+  if (text.trim() === "" || !Number.isInteger(depth) || depth <= 0) {
+    throw new UsageError(
+      `Invalid --depth: ${text} (must be a positive integer)`
+    );
+  }
+  return depth;
+}
+
 export function handleExport(rest: string[], values: CliValues): void {
   const format = rest[0];
   const target = rest[1] ?? ".";
@@ -34,18 +62,12 @@ export function handleExport(rest: string[], values: CliValues): void {
       "export requires a format: html, md, dot, mermaid, or json"
     );
   }
+  const scope = parseExportScope(values.scope);
+  const depth = parseExportDepth(values.depth);
   const { indexer, store } = createContext(target, values);
   try {
     const snapshot = indexer.buildIndex({ fullDiagnostics: true });
     let content: string;
-    const scope =
-      (stringValue(values.scope) as
-        | "module"
-        | "file"
-        | "symbol"
-        | undefined) ?? "module";
-    const depthValue = Number(stringValue(values.depth) ?? "2");
-    const depth = Number.isFinite(depthValue) && depthValue > 0 ? depthValue : 2;
     const root = stringValue(values.root);
     switch (format) {
       case "html":
