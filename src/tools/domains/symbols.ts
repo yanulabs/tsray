@@ -6,7 +6,14 @@ import {
   getReferences,
   getSymbolMatches,
 } from "../../index/queries.js";
-import { compactSymbol, paginate, truncateText } from "../response.js";
+import {
+  compactSymbol,
+  graphPaginationFields,
+  pageEnvelope,
+  paginate,
+  paginateGraph,
+  truncateText,
+} from "../response.js";
 import { boolArg, numberArg, stringArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { errorResult, jsonResult } from "../shared/results.js";
@@ -67,10 +74,7 @@ export function registerSymbolTools(context: ToolContext): void {
       });
       return jsonResult(
         {
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
+          ...pageEnvelope(page),
           symbols,
         },
         numberArg(args, "max_chars", 20_000)
@@ -100,15 +104,17 @@ export function registerSymbolTools(context: ToolContext): void {
         offset,
       });
       const compact = boolArg(args, "compact", true);
+      const nextOffset =
+        offset + result.symbols.length < result.total
+          ? offset + result.symbols.length
+          : null;
       return jsonResult(
         {
           total: result.total,
           offset,
           limit,
-          next_offset:
-            offset + result.symbols.length < result.total
-              ? offset + result.symbols.length
-              : null,
+          next_offset: nextOffset,
+          truncated: nextOffset !== null,
           symbols: result.symbols.map((symbol) =>
             symbolResult(snapshot, store, symbol, compact)
           ),
@@ -151,10 +157,7 @@ export function registerSymbolTools(context: ToolContext): void {
             resolved.symbol,
             boolArg(args, "compact", true)
           ),
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
+          ...pageEnvelope(page),
           references: page.items,
         },
         numberArg(args, "max_chars", 30_000)
@@ -189,39 +192,18 @@ export function registerSymbolTools(context: ToolContext): void {
             | "both"
             | undefined) ?? "both",
       });
-      const nodePage = paginate(
-        graph.nodes,
-        numberArg(args, "node_offset", 0),
-        numberArg(args, "max_nodes", 200)
-      );
-      const allowed = new Set(nodePage.items.map((node) => node.id));
-      const pageEdges = graph.edges.filter(
-        (edge) => allowed.has(edge.from) && allowed.has(edge.to)
-      );
-      const edgePage = paginate(
-        pageEdges,
-        numberArg(args, "edge_offset", 0),
-        numberArg(args, "max_edges", 1000)
-      );
+      const graphPagination = paginateGraph(graph, {
+        nodeOffset: numberArg(args, "node_offset", 0),
+        nodeLimit: numberArg(args, "max_nodes", 200),
+        edgeOffset: numberArg(args, "edge_offset", 0),
+        edgeLimit: numberArg(args, "max_edges", 1000),
+      });
       return jsonResult(
         {
           root: graph.root,
-          nodes: nodePage.items.map((node) => ({ ...node })),
-          edges: edgePage.items,
-          total_nodes: nodePage.total,
-          node_offset: nodePage.offset,
-          node_limit: nodePage.limit,
-          next_node_offset: nodePage.next_offset,
-          total_edges: graph.edges.length,
-          page_total_edges: pageEdges.length,
-          edge_offset: edgePage.offset,
-          edge_limit: edgePage.limit,
-          next_edge_offset: edgePage.next_offset,
-          truncated:
-            nodePage.truncated ||
-            edgePage.truncated ||
-            graph.truncated ||
-            pageEdges.length !== graph.edges.length,
+          nodes: graphPagination.nodePage.items.map((node) => ({ ...node })),
+          edges: graphPagination.edgePage.items,
+          ...graphPaginationFields(graphPagination),
         },
         numberArg(args, "max_chars", 30_000)
       );

@@ -24,6 +24,84 @@ export function paginate<T>(items: readonly T[], offset = 0, limit = 50): Page<T
   };
 }
 
+export function pageEnvelope<T>(
+  page: Page<T>
+): Pick<Page<T>, "total" | "offset" | "limit" | "next_offset" | "truncated"> {
+  return {
+    total: page.total,
+    offset: page.offset,
+    limit: page.limit,
+    next_offset: page.next_offset,
+    truncated: page.truncated,
+  };
+}
+
+export interface GraphPagination<TNode, TEdge> {
+  nodePage: Page<TNode>;
+  edgePage: Page<TEdge>;
+  pageEdges: TEdge[];
+  totalEdges: number;
+  truncated: boolean;
+}
+
+export function paginateGraph<
+  TNode extends { id: string },
+  TEdge extends { from: string; to: string },
+>(
+  graph: { nodes: readonly TNode[]; edges: readonly TEdge[]; truncated?: boolean },
+  options: {
+    nodeOffset?: number;
+    nodeLimit?: number;
+    edgeOffset?: number;
+    edgeLimit?: number;
+  } = {}
+): GraphPagination<TNode, TEdge> {
+  const nodePage = paginate(
+    graph.nodes,
+    options.nodeOffset ?? 0,
+    options.nodeLimit ?? graph.nodes.length
+  );
+  const allowed = new Set(nodePage.items.map((node) => node.id));
+  const pageEdges = graph.edges.filter(
+    (edge) => allowed.has(edge.from) && allowed.has(edge.to)
+  );
+  const edgePage = paginate(
+    pageEdges,
+    options.edgeOffset ?? 0,
+    options.edgeLimit ?? pageEdges.length
+  );
+  return {
+    nodePage,
+    edgePage,
+    pageEdges,
+    totalEdges: graph.edges.length,
+    truncated:
+      nodePage.truncated ||
+      edgePage.truncated ||
+      Boolean(graph.truncated) ||
+      pageEdges.length !== graph.edges.length,
+  };
+}
+
+export function graphPaginationFields(
+  pagination: GraphPagination<unknown, unknown>,
+  extraTruncated = false
+): Record<string, unknown> {
+  return {
+    total_nodes: pagination.nodePage.total,
+    node_offset: pagination.nodePage.offset,
+    node_limit: pagination.nodePage.limit,
+    next_node_offset: pagination.nodePage.next_offset,
+    total_edges: pagination.totalEdges,
+    page_total_edges: pagination.pageEdges.length,
+    edge_offset: pagination.edgePage.offset,
+    edge_limit: pagination.edgePage.limit,
+    next_edge_offset: pagination.edgePage.next_offset,
+    ...pageEnvelope(pagination.nodePage),
+    truncated: pagination.truncated || extraTruncated,
+  };
+}
+
 export function compactSymbol(
   symbol: SymbolRecord,
   syncState = "missing"
@@ -234,7 +312,10 @@ interface StringCandidate {
   set(next: string): void;
 }
 
-const PAGINATION_KEYS: Record<string, { offset: string; limit: string; next: string; total: string }> = {
+const PAGINATION_KEYS: Record<
+  string,
+  { offset: string; limit: string; next: string; total: string; standardNext?: boolean }
+> = {
   symbols: { offset: "offset", limit: "limit", next: "next_offset", total: "total" },
   file_imports: { offset: "offset", limit: "limit", next: "next_offset", total: "total_file_imports" },
   references: { offset: "offset", limit: "limit", next: "next_offset", total: "total" },
@@ -242,9 +323,21 @@ const PAGINATION_KEYS: Record<string, { offset: string; limit: string; next: str
   hotspots: { offset: "offset", limit: "limit", next: "next_offset", total: "total" },
   modules: { offset: "offset", limit: "limit", next: "next_offset", total: "total_modules" },
   module_edges: { offset: "edge_offset", limit: "edge_limit", next: "next_edge_offset", total: "total_module_edges" },
-  files: { offset: "file_offset", limit: "file_limit", next: "next_file_offset", total: "total_files" },
+  files: {
+    offset: "file_offset",
+    limit: "file_limit",
+    next: "next_file_offset",
+    total: "total_files",
+    standardNext: true,
+  },
   dependencies: { offset: "dependency_offset", limit: "dependency_limit", next: "next_dependency_offset", total: "total_dependencies" },
-  nodes: { offset: "node_offset", limit: "node_limit", next: "next_node_offset", total: "total_nodes" },
+  nodes: {
+    offset: "node_offset",
+    limit: "node_limit",
+    next: "next_node_offset",
+    total: "total_nodes",
+    standardNext: true,
+  },
   edges: { offset: "edge_offset", limit: "edge_limit", next: "next_edge_offset", total: "page_total_edges" },
   implementations: {
     offset: "implementation_offset",
@@ -257,10 +350,12 @@ const PAGINATION_KEYS: Record<string, { offset: string; limit: string; next: str
     limit: "direct_limit",
     next: "next_direct_offset",
     total: "direct_references_count",
+    standardNext: true,
   },
   contexts: { offset: "context_offset", limit: "context_limit", next: "next_context_offset", total: "total_contexts" },
   hooks: { offset: "hook_offset", limit: "hook_limit", next: "next_hook_offset", total: "total_hooks" },
   items: { offset: "offset", limit: "limit", next: "next_offset", total: "total" },
+  projects: { offset: "offset", limit: "limit", next: "next_offset", total: "total_projects" },
 };
 
 function reconcileArrayPagination(
@@ -297,15 +392,15 @@ function reconcileArrayPagination(
       }
     }
     parent.next_symbol_offset = next;
+    if (typeof parent.truncated === "boolean") parent.truncated = true;
     return;
   }
   if (key === "direct_references" && typeof parent.impact_truncated === "boolean") {
     parent.impact_truncated = true;
   }
-  if (key === "items" && typeof parent.returned === "number" && !("offset" in parent)) {
+  if (key === "items" && typeof parent.returned === "number") {
     parent.returned = Array.isArray(parent.items) ? parent.items.length : 0;
     parent.truncated = true;
-    return;
   }
   if (key.startsWith("impacted_")) {
     reconcileImpactPagination(parent);
@@ -326,8 +421,17 @@ function reconcileArrayPagination(
   const length = Array.isArray(parent[key]) ? parent[key].length : 0;
   if (total !== undefined) {
     parent[layout.next] = offset + length < total ? offset + length : null;
+    if (layout.standardNext && "next_offset" in parent && layout.next !== "next_offset") {
+      parent.next_offset = parent[layout.next];
+    }
   }
   if (typeof parent.truncated === "boolean") parent.truncated = true;
+  if (key === "projects") {
+    if (typeof parent.returned === "number") parent.returned = length;
+    if (typeof parent.has_more === "boolean") {
+      parent.has_more = parent[layout.next] !== null;
+    }
+  }
 }
 
 function reconcileGroupedPagination(root: Record<string, unknown>): void {
@@ -364,6 +468,7 @@ function reconcileImpactPagination(parent: Record<string, unknown>): void {
   }
   parent.next_impact_offset = next;
   parent.impact_truncated = true;
+  if (typeof parent.truncated === "boolean") parent.truncated = true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

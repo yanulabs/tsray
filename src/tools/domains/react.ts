@@ -4,7 +4,13 @@ import {
   getComponentTree,
   getImpactAnalysis,
 } from "../../index/queries.js";
-import { compactEdge, paginate } from "../response.js";
+import {
+  compactEdge,
+  graphPaginationFields,
+  pageEnvelope,
+  paginate,
+  paginateGraph,
+} from "../response.js";
 import { boolArg, numberArg, stringArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { impactSymbolResult } from "../shared/projections.js";
@@ -51,20 +57,12 @@ export function registerReactTools(context: ToolContext): void {
             | "both"
             | undefined) ?? "both",
       });
-      const nodePage = paginate(
-        graph.nodes,
-        numberArg(args, "node_offset", 0),
-        numberArg(args, "max_nodes", 200)
-      );
-      const allowed = new Set(nodePage.items.map((node) => node.id));
-      const pageEdges = graph.edges.filter(
-        (edge) => allowed.has(edge.from) && allowed.has(edge.to)
-      );
-      const edgePage = paginate(
-        pageEdges,
-        numberArg(args, "edge_offset", 0),
-        numberArg(args, "max_edges", 1000)
-      );
+      const graphPagination = paginateGraph(graph, {
+        nodeOffset: numberArg(args, "node_offset", 0),
+        nodeLimit: numberArg(args, "max_nodes", 200),
+        edgeOffset: numberArg(args, "edge_offset", 0),
+        edgeLimit: numberArg(args, "max_edges", 1000),
+      });
       const compact = boolArg(args, "compact", true);
       const projectNode = (node: (typeof graph.nodes)[number]): Record<string, unknown> =>
         compact
@@ -90,19 +88,14 @@ export function registerReactTools(context: ToolContext): void {
       return jsonResult(
         {
           root: graph.root,
-          nodes: nodePage.items.map(projectNode),
-          edges: edgePage.items,
+          nodes: graphPagination.nodePage.items.map(projectNode),
+          edges: graphPagination.edgePage.items,
+          ...graphPaginationFields(
+            graphPagination,
+            contextPage.truncated || hookPage.truncated
+          ),
           contexts: contextPage.items.map(projectNode),
           hooks: hookPage.items.map(projectNode),
-          total_nodes: nodePage.total,
-          node_offset: nodePage.offset,
-          node_limit: nodePage.limit,
-          next_node_offset: nodePage.next_offset,
-          total_edges: graph.edges.length,
-          page_total_edges: pageEdges.length,
-          edge_offset: edgePage.offset,
-          edge_limit: edgePage.limit,
-          next_edge_offset: edgePage.next_offset,
           total_contexts: contextPage.total,
           context_offset: contextPage.offset,
           context_limit: contextPage.limit,
@@ -113,12 +106,6 @@ export function registerReactTools(context: ToolContext): void {
           next_hook_offset: hookPage.next_offset,
           contexts_truncated: contextPage.truncated,
           hooks_truncated: hookPage.truncated,
-          truncated:
-            nodePage.truncated ||
-            edgePage.truncated ||
-            contextPage.truncated ||
-            hookPage.truncated ||
-            pageEdges.length !== graph.edges.length,
         },
         numberArg(args, "max_chars", 30_000)
       );
@@ -185,12 +172,13 @@ export function registerReactTools(context: ToolContext): void {
           implementations_truncated: implementationPage.truncated,
         };
       });
+      const implementationsTruncated = items.some(
+        (item) => item.implementations_truncated
+      );
       return jsonResult(
         {
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
+          ...pageEnvelope(page),
+          truncated: page.truncated || implementationsTruncated,
           interfaces: items,
         },
         numberArg(args, "max_chars", 30_000)
@@ -204,7 +192,7 @@ export function registerReactTools(context: ToolContext): void {
     {
       symbol_id: z.string().optional(),
       symbolId: z.string().optional(),
-      max_depth: z.number().int().min(1).max(8).default(4),
+      max_depth: z.number().int().min(1).max(8).optional(),
       maxDepth: z.number().int().min(1).max(8).optional(),
       direct_limit: z.number().int().min(1).max(500).default(25),
       direct_offset: offsetOptional,
@@ -240,6 +228,14 @@ export function registerReactTools(context: ToolContext): void {
       const filePage = paginate(impact.impactedFiles, impactOffset, impactLimit);
       const testPage = paginate(impact.impactedTestFiles, impactOffset, impactLimit);
       const modulePage = paginate(impact.impactedModules, impactOffset, impactLimit);
+      const truncated =
+        directPage.truncated ||
+        componentPage.truncated ||
+        hookPage.truncated ||
+        callerPage.truncated ||
+        filePage.truncated ||
+        testPage.truncated ||
+        modulePage.truncated;
       return jsonResult(
         {
           target: symbolResult(snapshot, store, resolved.symbol, compact),
@@ -249,6 +245,7 @@ export function registerReactTools(context: ToolContext): void {
           direct_offset: directPage.offset,
           direct_limit: directPage.limit,
           next_direct_offset: directPage.next_offset,
+          ...pageEnvelope(directPage),
           impacted_components: componentPage.items.map(impactSymbolResult),
           impacted_hooks: hookPage.items.map(impactSymbolResult),
           impacted_callers: callerPage.items.map(impactSymbolResult),
@@ -274,14 +271,8 @@ export function registerReactTools(context: ToolContext): void {
             ? impactOffset + impactLimit
             : null,
           transitive_count: impact.transitiveCount,
-          impact_truncated:
-            directPage.truncated ||
-            componentPage.truncated ||
-            hookPage.truncated ||
-            callerPage.truncated ||
-            filePage.truncated ||
-            testPage.truncated ||
-            modulePage.truncated,
+          impact_truncated: truncated,
+          truncated,
           suggested_commands: impact.suggestedCommands,
         },
         numberArg(args, "max_chars", 20_000)

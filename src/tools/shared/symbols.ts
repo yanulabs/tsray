@@ -12,14 +12,13 @@ import { errorResult } from "./results.js";
 export function resolveSymbol(
   snapshot: IndexSnapshot,
   query: string | undefined
-): { symbol: SymbolRecord } | { error: CallToolResult } {
+): { symbol: SymbolRecord } | { error: CallToolResult; payload: Record<string, unknown> } {
   if (!query) {
-    return {
-      error: errorResult({
-        error: "symbol_required",
-        hint: "pass symbol_id with a canonical ID or a symbol name",
-      }),
+    const payload = {
+      error: "symbol_required",
+      hint: "pass symbol_id with a canonical ID or a symbol name",
     };
+    return { error: errorResult(payload), payload };
   }
   const direct = snapshot.symbols.get(query);
   if (direct) return { symbol: direct };
@@ -31,30 +30,28 @@ export function resolveSymbol(
   if (exactName.length === 1) return { symbol: exactName[0]! };
   if (matches.length === 1) return { symbol: matches[0]! };
   if (matches.length === 0) {
-    return {
-      error: errorResult({
-        error: "symbol_not_found",
-        input: query,
-        expected_format:
-          "sym:<repo-relative-file>#<name> or sym:<file>:<Class>#<name>",
-        hint: "use lookup_symbol to discover candidate IDs",
-      }),
-    };
-  }
-  return {
-    error: errorResult({
-      error: "ambiguous_symbol",
+    const payload = {
+      error: "symbol_not_found",
       input: query,
-      candidates: matches.map((symbol) => ({
-        id: symbol.id,
-        name: symbol.name,
-        kind: symbol.kind,
-        file: symbol.file,
-        line: symbol.line,
-      })),
-      hint: "retry with one of the canonical candidate IDs",
-    }),
+      expected_format:
+        "sym:<repo-relative-file>#<name> or sym:<file>:<Class>#<name>",
+      hint: "use lookup_symbol to discover candidate IDs",
+    };
+    return { error: errorResult(payload), payload };
+  }
+  const payload = {
+    error: "ambiguous_symbol",
+    input: query,
+    candidates: matches.map((symbol) => ({
+      id: symbol.id,
+      name: symbol.name,
+      kind: symbol.kind,
+      file: symbol.file,
+      line: symbol.line,
+    })),
+    hint: "retry with one of the canonical candidate IDs",
   };
+  return { error: errorResult(payload), payload };
 }
 
 export function leanSymbol(

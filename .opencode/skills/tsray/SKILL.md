@@ -66,45 +66,55 @@ summary prompt version, and diagnostics. The default payload is compact. Use `ve
 
 ## Tool catalog
 
+Parameters below match the registered Zod schemas; aliases are listed explicitly.
+
 | Tool | Parameters |
 |---|---|
-| `project_info` | `compact` (default true), `verbose`, `project_filter`, `limit` (default 20), `offset`, `max_chars`. Readiness, counts, DB paths, diagnostics; verbose mode paginates projects. |
-| `get_codebase_map` | `format` (`md` default, `json`, `dot`, `mermaid`), `top_modules` (`0` = all), `offset`, `edge_limit`, `edge_offset`, `sort_by`, `detail`, `summary_only`, `max_chars`. |
-| `get_module_overview` | `module` (required), `format`, `file_limit`, `file_offset`, `dependency_limit`, `dependency_offset`, `compact`, `max_chars`. |
+| `project_info` | `compact` (default true), `verbose`, `project_filter`, `limit` (default 20), `offset`, `max_chars`. Readiness, counts, DB paths, diagnostics; verbose mode paginates projects and also returns standard pagination fields plus `returned`/`has_more`/`total_projects`. |
+| `get_codebase_map` | `format` (`md` default, `json`, `dot`, `mermaid`), `top_modules` (default 0 = all), `sort_by`, `detail`, `summary_only`, `offset`, `edge_limit` (default 200), `edge_offset`, `max_chars`. Module, edge, detail, and hotspot filters apply to `json`; `md`, `dot`, and `mermaid` render the full report/graph and reject non-default filter options with `unsupported_format_options`. |
+| `get_module_overview` | `module` (required), `format` (`json` default, `md`), `file_limit`, `file_offset`, `dependency_limit`, `dependency_offset`, `compact` (JSON projection only), `max_chars`. Both formats honor file and dependency pagination. |
 | `get_dependency_graph` | `format`, `scope`, `root`, `depth`, `direction`, `max_nodes`, `node_offset`, `max_edges`, `edge_offset`, `rank_limit`, `max_chars`. |
 | `explain_dependency` | `from`, `to`, `include_tests`, `limit`, `offset`, `symbol_limit`, `symbol_offset`, `max_chars`. |
 | `lookup_symbol` | `query`, `limit`, `offset`, `compact`, `include_source` (default false), `source_chars`, `max_chars`. Returns a paginated `symbols` envelope. |
 | `get_api_surface` | `module`, `kind`, `limit` (`0` = all remaining), `offset`, `compact`, `max_chars`. |
-| `get_references` | `symbol_id` (or `symbolId`), `include_imports`, `limit`, `offset`, `compact`, `max_chars`. |
-| `get_call_graph` | `symbol_id`, `depth`, `direction`, `max_nodes`, `node_offset`, `max_edges`, `edge_offset`, `max_chars`. |
-| `get_component_tree` | `symbol_id`, `depth`, `direction`, `max_nodes`, `node_offset`, `max_edges`, `edge_offset`, `context_limit`, `context_offset`, `hook_limit`, `hook_offset`, `compact`, `max_chars`. |
-| `find_implementations` | `symbol_id` optional, `limit`, `offset`, `implementation_limit`, `implementation_offset`, `max_chars`. |
-| `get_impact_analysis` | `symbol_id`, `max_depth`, `direct_limit`, `direct_offset`, `impact_limit`, `impact_offset`, `compact`, `max_chars`. |
+| `get_references` | `symbol_id` or `symbolId`, `include_imports`, `limit`, `offset`, `compact`, `max_chars`. |
+| `get_call_graph` | `symbol_id` or `symbolId`, `depth`, `direction`, `max_nodes`, `node_offset`, `max_edges`, `edge_offset`, `max_chars`. |
+| `get_component_tree` | `symbol_id` or `symbolId`, `depth`, `direction`, `max_nodes`, `node_offset`, `max_edges`, `edge_offset`, `context_limit`, `context_offset`, `hook_limit`, `hook_offset`, `compact`, `max_chars`. |
+| `find_implementations` | `symbol_id` or `symbolId` (optional), `limit`, `offset`, `implementation_limit`, `implementation_offset`, `max_chars`. |
+| `get_impact_analysis` | `symbol_id` or `symbolId`, `max_depth` or `maxDepth` (default 4), `direct_limit`, `direct_offset`, `impact_limit`, `impact_offset`, `compact`, `max_chars`. |
 | `get_dead_code` | `include_exported`, `module`, `kind`, `group_by`, `limit`, `offset`, `max_chars`. |
 | `get_hotspots` | `limit`, `offset`, `module`, `untested_only`, `min_complexity`, `sort_by`, `max_chars`. |
-| `get_function_body` | `symbol_id`, `source_chars`, `compact`, `max_chars`. Source is explicit. |
+| `get_function_body` | `symbol_id` or `symbolId`, `source_chars`, `compact`, `max_chars`. Source is explicit. |
 | `list_stale_summaries` | `limit`, `offset`, `module`, `kind`, `max_chars`. Returns a paginated `symbols` envelope. |
-| `get_summary_context` | `symbol_ids` (batched, max 25) or `symbol_id`, `include_source`, `source_chars`, `dependency_limit`, `dependency_offset`, `compact`, `max_chars`. Returns `{ total, returned, truncated, items }`. |
-| `upsert_summaries` | `entries` array: `symbol_id`, `summary`, `expected_content_hash` (or self+dep hashes), `model_id`; `max_chars`. |
+| `get_summary_context` | `symbol_ids` or `symbolIds` (batched, max 25), or `symbol_id` / `symbolId`, `include_source`, `source_chars`, `dependency_limit`, `dependency_offset`, `offset`, `compact`, `max_chars`. Returns `{ total, offset, limit, next_offset, returned, truncated, items }`; ambiguous items include `candidates`. |
+| `upsert_summaries` | `entries` array: `symbol_id` or `symbolId`, `summary`, `expected_content_hash` or `expectedContentHash` (or `expected_self_hash` + `expected_dep_hash`), `model_id`; `max_chars`. |
 | `get_summary_coverage` | `module`, `compact` (default true), `max_chars`. |
-| `run_tests` | `timeout_seconds`, `output_chars`, `max_chars`. |
-| `run_typecheck` | `timeout_seconds`, `output_chars`, `max_chars`. |
-| `run_lint` | `timeout_seconds`, `output_chars`, `max_chars`. |
+| `run_tests` | `files` (repo-relative test paths, max 50), `package` (workspace package filter), `timeout_seconds` (default 900), `output_chars`, `max_chars`. |
+| `run_typecheck` | `package` (workspace package filter), `timeout_seconds` (default 900), `output_chars`, `max_chars`. |
+| `run_lint` | `files` (repo-relative files, max 50), `package` (workspace package filter), `timeout_seconds` (default 600), `output_chars`, `max_chars`. |
 | `css_diagnostics` | `extra_css_files`, `include_generated` (default false), `audit_global_classes` (default false), `max_chars`. |
-| `css_impact` | `symbol` (required), `extra_css_files`, `include_generated`, `max_chars`. |
-| `css_cascade` | `selector_query` (required), `property`, `extra_css_files`, `include_generated`, `max_chars`. |
-| `css_runtime_check` | `url` (required), `viewports` optional, `max_chars`. Needs optional Playwright. |
+| `css_impact` | `symbol` (required), `file` (CSS path or suffix filter), `extra_css_files`, `include_generated`, `max_chars`. |
+| `css_cascade` | `selector_query` (required), `property`, `file` (CSS path or suffix filter), `extra_css_files`, `include_generated`, `max_chars`. |
+| `css_runtime_check` | `url` (required), `viewports` optional, `wait_until` (`load`, `domcontentloaded`, `networkidle`), `wait_for_selector`, `timeout_ms`, `max_chars`. Needs optional Playwright. |
 | `reindex` | `full_diagnostics` (default true), `max_chars`. |
 
-JSON fields are snake_case. Symbol arguments accept either `symbol_id` or `symbolId`.
+JSON fields are snake_case. Symbol arguments accept either `symbol_id` or `symbolId` where listed.
 
 ## Response efficiency
 
 - Start with compact defaults and small limits. Follow `next_offset` only when another page
   is actually needed.
+- Paginated JSON tools consistently include `total`, `offset`, `limit`, `next_offset`, and
+  `truncated`; legacy per-domain cursor fields (`total_nodes`, `next_file_offset`, etc.) remain
+  for compatibility and stay aligned when a hard budget trims a page.
 - Every tool accepts `max_chars` (1,000–200,000). Truncated JSON contains
   `_response.truncated`, `_response.original_chars`, and `_response.max_chars`.
 - Graph tools use `max_nodes` / `max_edges` plus `node_offset` / `edge_offset`.
+- `get_codebase_map` only applies `top_modules`, `sort_by`, `detail`, `summary_only`, `offset`,
+  `edge_limit`, and `edge_offset` to `format: "json"`; non-default filters with `md`, `dot`, or
+  `mermaid` return `unsupported_format_options` instead of being silently ignored.
+- `get_module_overview` applies `file_limit`/`file_offset` and `dependency_limit`/
+  `dependency_offset` to both markdown and JSON formats.
 - Source is opt-in for `lookup_symbol`; use `get_function_body` or
   `get_summary_context` when source is genuinely required. Bound it with `source_chars`.
 - `run_tests`, `run_typecheck`, and `run_lint` keep the head and tail of each output stream;
@@ -126,7 +136,9 @@ compiled output through `extra_css_files` to analyze it explicitly.
   (rightmost compound), so `.parent .card` participates but `.card .child` does not.
 - For Tailwind or CSS-in-JS projects, pass compiled CSS with `extra_css_files` or set
   `include_generated: true` to analyze imported build output, or use `css_runtime_check`
-  against a running URL. Playwright stays optional and is lazy-loaded.
+  against a running URL. Playwright stays optional and is lazy-loaded. `css_runtime_check`
+  accepts `wait_until`, `wait_for_selector`, and `timeout_ms`; `css_impact` and `css_cascade`
+  accept an optional `file` path or suffix filter.
 - Use `audit_global_classes: true` to find plain CSS classes without a statically resolved
   `className` binding. Treat results as warnings: dynamic runtime classes, external widgets,
   and selectors used only in `querySelector` strings can still be intentional.
@@ -170,9 +182,10 @@ The server never generates prose. The client generates summaries.
    ```json
    {"symbol_ids":["sym:src/App.tsx#App"],"include_source":true}
    ```
-   Responses return `{ total, returned, truncated, items }`. Each item includes the exact
-   schema, hashes, staleness, previous summary, bounded source, and a paginated `dependencies`
-   object (`items`, `total`, `offset`, `limit`, `next_offset`).
+   Responses return `{ total, offset, limit, next_offset, returned, truncated, items }`.
+   Ambiguous entries return `error: "ambiguous_symbol"` with `candidates`. Each item includes
+   the exact schema, hashes, staleness, previous summary, bounded source, and a paginated
+   `dependencies` object (`items`, `total`, `offset`, `limit`, `next_offset`, `truncated`).
 3. Build the summary using the returned schema. Do not add fields.
    Callable (component, hook, function, method):
    ```json
@@ -225,7 +238,8 @@ The server never generates prose. The client generates summaries.
   formatting, running arbitrary commands, and non-code files.
 - Use `run_tests`, `run_typecheck`, and `run_lint` when available; they respect the project's
   package manager and scripts. These tools execute code and must only be used with trusted
-  repositories and configurations.
+  repositories and configurations. `run_tests` and `run_lint` accept repo-relative `files`
+  and workspace `package`; `run_typecheck` accepts `package`.
 - Prefer automatic incremental rebuilds. Call `reindex` after a branch switch or dependency
   upgrade.
 - Generate the offline report with:

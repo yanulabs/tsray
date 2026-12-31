@@ -247,6 +247,129 @@ describe("agent response controls", () => {
     expect(JSON.stringify(result, null, 2).length).toBeLessThanOrEqual(1800);
   });
 
+  it("keeps project_info pagination fields aligned after budget trimming", () => {
+    const result = applyJsonBudget(
+      {
+        total_projects: 10,
+        offset: 2,
+        limit: 5,
+        returned: 5,
+        has_more: true,
+        next_offset: 7,
+        projects: Array.from({ length: 5 }, (_, index) => ({
+          project: `packages/p${index}/tsconfig.json`,
+          status: "rebuilt",
+          files: 1,
+          diagnostics_cached: 0,
+          project_sig_hash: "x".repeat(300),
+        })),
+      },
+      1800
+    ).value as {
+      total_projects: number;
+      offset: number;
+      limit: number;
+      returned: number;
+      has_more: boolean;
+      next_offset: number | null;
+      projects: unknown[];
+    };
+    expect(result.projects.length).toBeLessThan(5);
+    expect(result.total_projects).toBe(10);
+    expect(result.offset).toBe(2);
+    expect(result.returned).toBe(result.projects.length);
+    expect(result.has_more).toBe(true);
+    expect(result.next_offset).toBe(2 + result.projects.length);
+  });
+
+  it("keeps standard and legacy cursors aligned for graph, file, and reference pages after budget trimming", () => {
+    const graph = applyJsonBudget(
+      {
+        total: 8,
+        offset: 0,
+        limit: 8,
+        next_offset: null,
+        truncated: false,
+        total_nodes: 8,
+        node_offset: 0,
+        node_limit: 8,
+        next_node_offset: null,
+        total_edges: 0,
+        page_total_edges: 0,
+        edge_offset: 0,
+        edge_limit: 0,
+        next_edge_offset: null,
+        nodes: Array.from({ length: 8 }, (_, index) => ({
+          id: `n:${index}`,
+          text: "x".repeat(300),
+        })),
+        edges: [],
+      },
+      1800
+    ).value as Record<string, unknown>;
+    const nodes = graph.nodes as unknown[];
+    expect(nodes.length).toBeLessThan(8);
+    expect(graph.next_offset).toBe(nodes.length);
+    expect(graph.next_node_offset).toBe(nodes.length);
+    expect(graph.truncated).toBe(true);
+
+    const moduleOverview = applyJsonBudget(
+      {
+        total: 8,
+        offset: 2,
+        limit: 8,
+        next_offset: null,
+        truncated: false,
+        total_files: 8,
+        file_offset: 2,
+        file_limit: 8,
+        next_file_offset: null,
+        total_dependencies: 0,
+        dependency_offset: 0,
+        dependency_limit: 0,
+        next_dependency_offset: null,
+        files: Array.from({ length: 8 }, (_, index) => ({
+          path: `src/file-${index}.ts`,
+          text: "x".repeat(300),
+        })),
+        dependencies: [],
+      },
+      1800
+    ).value as Record<string, unknown>;
+    const files = moduleOverview.files as unknown[];
+    expect(files.length).toBeLessThan(8);
+    expect(moduleOverview.next_offset).toBe(2 + files.length);
+    expect(moduleOverview.next_file_offset).toBe(2 + files.length);
+    expect(moduleOverview.truncated).toBe(true);
+
+    const impact = applyJsonBudget(
+      {
+        total: 8,
+        offset: 0,
+        limit: 8,
+        next_offset: null,
+        truncated: false,
+        direct_references_count: 8,
+        direct_offset: 0,
+        direct_limit: 8,
+        next_direct_offset: null,
+        impact_truncated: false,
+        direct_references: Array.from({ length: 8 }, (_, index) => ({
+          from: `sym:${index}`,
+          to: "sym:target",
+          text: "x".repeat(300),
+        })),
+      },
+      1800
+    ).value as Record<string, unknown>;
+    const references = impact.direct_references as unknown[];
+    expect(references.length).toBeLessThan(8);
+    expect(impact.next_offset).toBe(references.length);
+    expect(impact.next_direct_offset).toBe(references.length);
+    expect(impact.impact_truncated).toBe(true);
+    expect(impact.truncated).toBe(true);
+  });
+
   it("returns MCP text content that respects JSON and text budgets", () => {
     const json = jsonToolResult({ values: Array.from({ length: 100 }, () => "x".repeat(100)) }, 1000);
     expect(json.content[0]).toMatchObject({ type: "text" });

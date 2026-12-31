@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { getDeadCode, getHotspots } from "../../index/queries.js";
-import { paginate } from "../response.js";
+import { pageEnvelope, paginate } from "../response.js";
 import { boolArg, numberArg, stringArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { hotspotResult } from "../shared/projections.js";
@@ -49,13 +49,7 @@ export function registerAuditTools(context: ToolContext): void {
         complexity: symbol.complexity,
         exported: symbol.exported,
       }));
-      const pagination = {
-        total: page.total,
-        offset: page.offset,
-        limit: page.limit,
-        next_offset: page.next_offset,
-        truncated: page.truncated,
-      };
+      const pagination = pageEnvelope(page);
       const groupBy = stringArg(args, "group_by") ?? "none";
       if (groupBy === "none") {
         return jsonResult(
@@ -118,11 +112,7 @@ export function registerAuditTools(context: ToolContext): void {
       );
       return jsonResult(
         {
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
-          truncated: page.truncated,
+          ...pageEnvelope(page),
           hotspots: page.items.map(hotspotResult),
         },
         numberArg(args, "max_chars", 20_000)

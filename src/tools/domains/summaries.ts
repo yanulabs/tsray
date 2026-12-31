@@ -3,7 +3,7 @@ import type { SummaryUpsertEntry } from "../../cache/store.js";
 import { SUMMARY_SCHEMA, isCallableKind } from "../../cache/summary.js";
 import { getFunctionBody } from "../../index/queries.js";
 import type { IndexSnapshot } from "../../index/types.js";
-import { paginate, truncateText } from "../response.js";
+import { pageEnvelope, paginate, truncateText } from "../response.js";
 import { boolArg, numberArg, parseIdList, stringArg, stringArrayArg } from "../shared/args.js";
 import type { ToolContext } from "../shared/context.js";
 import { compactCoverage } from "../shared/projections.js";
@@ -50,11 +50,7 @@ export function registerSummaryTools(context: ToolContext): void {
       );
       return jsonResult(
         {
-          total: page.total,
-          offset: page.offset,
-          limit: page.limit,
-          next_offset: page.next_offset,
-          truncated: page.truncated,
+          ...pageEnvelope(page),
           symbols: page.items,
         },
         numberArg(args, "max_chars", 20_000)
@@ -69,10 +65,12 @@ export function registerSummaryTools(context: ToolContext): void {
       symbol_ids: z.array(z.string()).min(1).max(25).optional(),
       symbolIds: z.array(z.string()).min(1).max(25).optional(),
       symbol_id: z.string().optional(),
+      symbolId: z.string().optional(),
       include_source: z.boolean().default(true),
       source_chars: z.number().int().min(0).max(50_000).default(12_000),
       dependency_limit: z.number().int().min(1).max(200).default(25),
       dependency_offset: offsetOptional,
+      offset: offsetOptional,
       compact: compactTrue,
       max_chars: maxCharsOptional,
     },
@@ -81,15 +79,27 @@ export function registerSummaryTools(context: ToolContext): void {
       const ids = [
         ...stringArrayArg(args, "symbol_ids"),
         ...stringArrayArg(args, "symbolIds"),
-        ...parseIdList(stringArg(args, "symbol_id") ?? ""),
+        ...parseIdList(stringArg(args, "symbol_id", "symbolId") ?? ""),
       ];
       if (ids.length === 0) return errorResult({ error: "symbol_ids_required" });
       const uniqueIds = [...new Set(ids)];
+      const page = paginate(uniqueIds, numberArg(args, "offset", 0), 25);
       const includeSource = boolArg(args, "include_source", true);
       const compact = boolArg(args, "compact", true);
-      const items = uniqueIds.slice(0, 25).map((id) => {
+      const items = page.items.map((id) => {
         const resolved = resolveSymbol(snapshot, id);
-        if ("error" in resolved) return { id, error: "not_found" };
+        if ("error" in resolved) {
+          if (resolved.payload.error === "ambiguous_symbol") {
+            return {
+              id,
+              error: "ambiguous_symbol",
+              input: resolved.payload.input,
+              candidates: resolved.payload.candidates,
+              hint: resolved.payload.hint,
+            };
+          }
+          return { id, error: "not_found" };
+        }
         const symbol = resolved.symbol;
         const resolvedSummary = store.resolveSummary(symbol);
         const body = includeSource ? getFunctionBody(snapshot, symbol.id) : null;
@@ -127,9 +137,8 @@ export function registerSummaryTools(context: ToolContext): void {
       });
       return jsonResult(
         {
-          total: uniqueIds.length,
+          ...pageEnvelope(page),
           returned: items.length,
-          truncated: uniqueIds.length > items.length,
           items,
         },
         numberArg(args, "max_chars", 60_000)
