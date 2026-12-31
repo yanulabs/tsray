@@ -28,8 +28,9 @@ export interface ProjectEntryResolverDeps {
   projectEntryCache: Map<string, ProjectCacheEntry>;
   dependencyIndex: WorkspaceDependencyIndex | null;
   cacheHasher: ProjectCacheHasher;
-  config?: Pick<TsrayConfig, "entrypoints" | "exclude">;
+  config?: Pick<TsrayConfig, "entrypoints" | "exclude" | "workspaceScope">;
   packageEntrypoints?: string[];
+  dirtyFiles?: ReadonlySet<string>;
   runProjects(
     projects: ParsedProject[],
     fullDiagnostics: boolean
@@ -127,7 +128,8 @@ export function resolveProjectEntries(
       const resolvedSources = deps.cacheHasher.resolveProjectSources(
         project,
         cachedEntry?.sourceManifest,
-        hashContext
+        hashContext,
+        { dirtyFiles: deps.dirtyFiles }
       );
       sourceHashes.set(project.path, resolvedSources.sourceHashes);
       sourceManifests.set(project.path, resolvedSources.manifest);

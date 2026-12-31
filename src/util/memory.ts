@@ -117,13 +117,13 @@ export function combineAvailableMemory(
   } = {}
 ): number {
   const platform = options.platform ?? process.platform;
-  const headroom =
-    platform === "darwin" || platform === "win32" ? totalBytes * 0.15 : totalBytes * 0.05;
-  const free =
-    options.containerBytes !== null && options.containerBytes !== undefined
-      ? Math.min(Math.max(0, options.containerBytes), totalBytes)
-      : options.reclaimableBytes ??
-        Math.max(options.freeBytes ?? 0, totalBytes * 0.2);
+  const hasContainer = options.containerBytes !== null && options.containerBytes !== undefined;
+  const free = hasContainer
+    ? Math.min(Math.max(0, options.containerBytes ?? 0), totalBytes)
+    : options.reclaimableBytes ??
+      Math.max(options.freeBytes ?? 0, totalBytes * 0.2);
+  const ratio = platform === "darwin" || platform === "win32" ? 0.15 : 0.05;
+  const headroom = (hasContainer ? free : totalBytes) * ratio;
   return Math.max(0, free - headroom);
 }
 

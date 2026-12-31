@@ -145,6 +145,45 @@ describe("watcher", () => {
     }
   }, 60_000);
 
+  it("clears the debounce timer when flushing queued files after a build", async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-flush-timer-"));
+    cleanup.push(temporary);
+    fs.cpSync(fixture, temporary, { recursive: true });
+
+    const indexer = new TsReactIndexer(temporary, { parallel: false });
+    const store = new DualCacheStore(indexer.root, indexer.projectId, { overrideDb: ":memory:" });
+    const controller = new IndexController(indexer, store);
+    try {
+      const initial = await controller.rebuild({ fullDiagnostics: true });
+      const internals = controller as unknown as {
+        pendingFiles: Set<string>;
+        schedule(): void;
+        executeBuild(options: { fullDiagnostics?: boolean }): Promise<IndexSnapshot>;
+      };
+      let builds = 0;
+      const originalNotify = indexer.notifyFilesChanged.bind(indexer);
+      indexer.notifyFilesChanged = (files, reload = false) => {
+        originalNotify(files, reload);
+      };
+      internals.executeBuild = async () => {
+        builds++;
+        if (builds === 1) {
+          internals.pendingFiles.add(path.join(temporary, "src/App.tsx"));
+          internals.schedule();
+        }
+        return initial;
+      };
+
+      await controller.rebuild();
+      expect(builds).toBe(2);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      expect(builds).toBe(2);
+    } finally {
+      await controller.stop();
+      store.close();
+    }
+  }, 60_000);
+
   it("watches dependency lockfiles", async () => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-watch-lock-"));
     cleanup.push(temporary);

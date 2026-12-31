@@ -174,7 +174,7 @@ export function App(): number {
 
   it("mergeProjectEntry isolates target mutations from source records", () => {
     const source = {
-      cacheVersion: 7,
+      cacheVersion: 8,
       projectPath: "tsconfig.json",
       inputHash: "x",
       projectSigHash: "y",
@@ -546,6 +546,57 @@ describe("issue #66: warm manifest fast path", () => {
     expect(warm.hashCalls).toBe(0);
     expect(snapshotPayload(warm.snapshot)).toBe(baseline);
   }, 60_000);
+
+  it("rehashes same-size rewritten files even when the mtime is restored", () => {
+    const root = tempDir("tsray-manifest-rewrite-");
+    write(root, "package.json", JSON.stringify({ name: "manifest-rewrite-fixture" }));
+    write(
+      root,
+      "tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true },
+        include: ["src"],
+      })
+    );
+    const file = path.join(root, "src/index.ts");
+    const original = "export function value(): number { return 1; }\n";
+    const replacement = "export function value(): number { return 2; }\n";
+    expect(replacement.length).toBe(original.length);
+    write(root, "src/index.ts", original);
+
+    const indexer = new TsReactIndexer(root, { parallel: false });
+    const store = new DualCacheStore(indexer.root, indexer.projectId, { overrideDb: ":memory:" });
+    indexer.setProjectCache(store);
+    try {
+      const internals = indexer as unknown as {
+        cacheHasher: ProjectCacheHasher;
+      };
+      const hasher = internals.cacheHasher;
+      let hashCalls = 0;
+      const originalHash = hasher.hashSourceFile.bind(hasher);
+      hasher.hashSourceFile = (sourceFile) => {
+        hashCalls++;
+        return originalHash(sourceFile);
+      };
+
+      const cold = indexer.buildIndex({ fullDiagnostics: true });
+      const coldSymbol = [...cold.symbols.values()].find((symbol) => symbol.name === "value")!;
+      hashCalls = 0;
+
+      const stat = fs.statSync(file);
+      fs.writeFileSync(file, replacement);
+      fs.utimesSync(file, stat.atime, stat.mtime);
+      indexer.notifyFilesChanged([file]);
+      const warm = indexer.buildIndex({ fullDiagnostics: false });
+      const warmSymbol = [...warm.symbols.values()].find((symbol) => symbol.name === "value")!;
+
+      expect(hashCalls).toBeGreaterThan(0);
+      expect(warmSymbol.contentHash).not.toBe(coldSymbol.contentHash);
+      expect(warm.projectMetrics).toMatchObject({ projects_cached: 0, projects_rebuilt: 1 });
+    } finally {
+      store.close();
+    }
+  }, 60_000);
 });
 
 describe("issue #65: worker memory reductions", () => {
@@ -633,10 +684,65 @@ describe("issue #79: Linux cgroup v2 memory detection", () => {
       8 * GB - 8 * GB * 0.05
     );
     expect(combineAvailableMemory(8 * GB, { platform: "linux", containerBytes: 1 * GB })).toBe(
-      1 * GB - 8 * GB * 0.05
+      1 * GB - 1 * GB * 0.05
     );
     expect(
       combineAvailableMemory(8 * GB, { platform: "linux", freeBytes: 4 * GB, reclaimableBytes: null })
     ).toBe(4 * GB - 8 * GB * 0.05);
   });
+});
+
+describe("local workspace dependency range matching", () => {
+  const cases: Array<{ version: string; range: string; matched: boolean }> = [
+    { version: "1.0.0", range: "^1.5.0", matched: false },
+    { version: "1.5.0", range: "^1.5.0", matched: true },
+    { version: "2.3.0", range: "^1.0.0 || ^2.0.0", matched: true },
+    { version: "2.3.0-beta.2", range: ">=2.3.0-beta.1 <3.0.0", matched: true },
+    { version: "1.2.3", range: "~1.2.0", matched: true },
+    { version: "1.2.3", range: "1.2.x", matched: true },
+    { version: "1.2.3", range: "<1.2.0", matched: false },
+  ];
+
+  for (const { version, range, matched } of cases) {
+    it(`matches ${version} against ${range}: ${matched}`, () => {
+      const root = tempDir("tsray-local-range-");
+      write(
+        root,
+        "package.json",
+        JSON.stringify({ name: "range-root", private: true, workspaces: ["packages/*"] })
+      );
+      write(
+        root,
+        "packages/local/package.json",
+        JSON.stringify({
+          name: "@test/local",
+          version,
+          main: "./a.ts",
+        })
+      );
+      write(
+        root,
+        "apps/app/package.json",
+        JSON.stringify({
+          name: "@test/app",
+          version: "1.0.0",
+          dependencies: { "@test/local": range },
+        })
+      );
+      write(root, "apps/app/tsconfig.json", "{}");
+      const projectPath = path.join(root, "apps/app/tsconfig.json");
+      const before = new WorkspaceDependencyIndex(root, [projectPath]).fingerprint(projectPath);
+      write(
+        root,
+        "packages/local/package.json",
+        JSON.stringify({
+          name: "@test/local",
+          version,
+          main: "./b.ts",
+        })
+      );
+      const after = new WorkspaceDependencyIndex(root, [projectPath]).fingerprint(projectPath);
+      expect(after !== before).toBe(matched);
+    });
+  }
 });

@@ -322,6 +322,11 @@ export const RealLazy = lazy(() => import("./other"));
 export function writeBox(box: Box): void {
   box.value = 1;
 }
+export function compoundBox(box: Box): number {
+  box.value += 1;
+  box.value++;
+  return box.value;
+}
 export function readBox(box: Box): number {
   return box.value;
 }
@@ -337,12 +342,15 @@ export function useBoth(): number {
     const getter = findByFileAndName(snapshot, "src/box.ts", "value");
     const setter = findByFileAndName(snapshot, "src/box.ts", "set:value");
     const writeBox = findByFileAndName(snapshot, "src/index.ts", "writeBox");
+    const compoundBox = findByFileAndName(snapshot, "src/index.ts", "compoundBox");
     const readBox = findByFileAndName(snapshot, "src/index.ts", "readBox");
     expect(getter).toBeDefined();
     expect(setter).toBeDefined();
 
     expect(hasEdge(snapshot, writeBox!.id, setter!.id, "references")).toBe(true);
     expect(hasEdge(snapshot, writeBox!.id, getter!.id, "references")).toBe(false);
+    expect(hasEdge(snapshot, compoundBox!.id, setter!.id, "references")).toBe(true);
+    expect(hasEdge(snapshot, compoundBox!.id, getter!.id, "references")).toBe(true);
     expect(hasEdge(snapshot, readBox!.id, getter!.id, "references")).toBe(true);
     expect(hasEdge(snapshot, readBox!.id, setter!.id, "references")).toBe(false);
 
@@ -404,5 +412,137 @@ process.emitWarning = function emitWarningWithoutSqliteExperimental(
       warningType!.id
     );
     expect(findByName(snapshot, "main")).toBeDefined();
+  });
+
+  it("propagates module-scope reachability through multi-hop imports (#60)", () => {
+    const root = createProject({
+      "src/index.ts": `import "./middle";
+export function main(): number {
+  return 1;
+}
+`,
+      "src/middle.ts": `import "./leaf";
+export const middleValue = 1;
+`,
+      "src/leaf.ts": `declare const process: {
+  emitWarning: (warning: string | Error, ...args: unknown[]) => void;
+};
+function leafHelper(args: unknown[]): string | undefined {
+  const first = args[0];
+  if (typeof first === "string") return first;
+  return undefined;
+}
+process.emitWarning = function emitWarningWithoutSqliteExperimental(
+  warning: string | Error,
+  ...args: unknown[]
+): void {
+  if (leafHelper(args) === "ExperimentalWarning") return;
+  void warning;
+} as typeof process.emitWarning;
+`,
+    });
+    const snapshot = indexProject(root);
+    expect(snapshot.prodErrors).toEqual([]);
+    const helper = findByFileAndName(snapshot, "src/leaf.ts", "leafHelper");
+    expect(helper).toBeDefined();
+    expect(
+      snapshot.edges.some(
+        (edge) =>
+          edge.fromId === "file:src/index.ts" &&
+          edge.toId === helper!.id &&
+          edge.kind === "calls"
+      )
+    ).toBe(true);
+    expect(getDeadCode(snapshot, false).map((symbol) => symbol.id)).not.toContain(helper!.id);
+  });
+
+  it("propagates module-scope references across workspace project imports (#60)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-extraction-cross-project-"));
+    cleanup.push(root);
+    fs.cpSync(workspaceFixture, root, { recursive: true });
+    const appManifestPath = path.join(root, "packages/app/package.json");
+    const appManifest = JSON.parse(fs.readFileSync(appManifestPath, "utf8")) as Record<string, unknown>;
+    fs.writeFileSync(
+      appManifestPath,
+      JSON.stringify({ ...appManifest, main: "./src/index.ts" })
+    );
+    fs.writeFileSync(
+      path.join(root, "packages/app/src/index.ts"),
+      `import "@fixture/ui";
+
+export function appMain(): number {
+  return 1;
+}
+`
+    );
+    fs.writeFileSync(
+      path.join(root, "packages/ui/src/index.ts"),
+      `export { Button } from "./Button";
+export type { ButtonProps } from "./Button";
+
+declare const process: {
+  emitWarning: (warning: string | Error, ...args: unknown[]) => void;
+};
+function crossProjectHelper(args: unknown[]): string | undefined {
+  const first = args[0];
+  if (typeof first === "string") return first;
+  return undefined;
+}
+process.emitWarning = function emitWarningWithoutSqliteExperimental(
+  warning: string | Error,
+  ...args: unknown[]
+): void {
+  if (crossProjectHelper(args) === "ExperimentalWarning") return;
+  void warning;
+} as typeof process.emitWarning;
+`
+    );
+    const snapshot = new TsReactIndexer(root, {
+      workspace: true,
+      parallel: false,
+    }).buildIndex({ fullDiagnostics: true });
+    expect(snapshot.prodErrors).toEqual([]);
+    const helper = findByFileAndName(
+      snapshot,
+      "packages/ui/src/index.ts",
+      "crossProjectHelper"
+    );
+    expect(helper).toBeDefined();
+    expect(
+      snapshot.edges.some(
+        (edge) =>
+          edge.fromId === "file:packages/app/src/index.ts" &&
+          edge.toId === helper!.id &&
+          edge.kind === "calls"
+      )
+    ).toBe(true);
+    expect(getDeadCode(snapshot, false).map((symbol) => symbol.id)).not.toContain(helper!.id);
+  });
+
+  it("does not resolve destructured parameters or locals to top-level symbols (#74)", () => {
+    const root = createProject({
+      "src/shadow.ts": `export interface Props { Foo: string; }
+export const Foo = "top";
+export function Parameter({ Foo }: Props): string { return Foo; }
+export function Local(input: Props): string {
+  const { Foo } = input;
+  return Foo;
+}
+`,
+    });
+    const snapshot = indexProject(root);
+    expect(snapshot.prodErrors).toEqual([]);
+    const topFoo = findByFileAndName(snapshot, "src/shadow.ts", "Foo")!;
+    for (const fnName of ["Parameter", "Local"]) {
+      const fn = findByFileAndName(snapshot, "src/shadow.ts", fnName)!;
+      expect(
+        snapshot.edges.some(
+          (edge) =>
+            edge.fromId === fn.id &&
+            edge.toId === topFoo.id &&
+            edge.kind === "references"
+        )
+      ).toBe(false);
+    }
   });
 });

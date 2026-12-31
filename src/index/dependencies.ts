@@ -243,6 +243,219 @@ function indexYarnEntries(
   return { byDescriptor, byName };
 }
 
+interface SemVer {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: Array<string | number>;
+}
+
+interface PartialSemVer {
+  major: number | null;
+  minor: number | null;
+  patch: number | null;
+  prerelease: Array<string | number>;
+}
+
+function parsePrerelease(raw: string | undefined): Array<string | number> {
+  if (!raw) return [];
+  return raw
+    .split(".")
+    .filter(Boolean)
+    .map((part) => (/^\d+$/.test(part) ? Number(part) : part));
+}
+
+function parseSemVer(raw: string): SemVer | null {
+  const match =
+    /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+      raw.trim()
+    );
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2] ?? 0),
+    patch: Number(match[3] ?? 0),
+    prerelease: parsePrerelease(match[4]),
+  };
+}
+
+function parsePartialSemVer(raw: string): PartialSemVer | null {
+  const match =
+    /^v?(\d+|x|X|\*)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+      raw.trim()
+    );
+  if (!match) return null;
+  const part = (value: string | undefined): number | null => {
+    if (value === undefined || value === "x" || value === "X" || value === "*") return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  return {
+    major: part(match[1]),
+    minor: part(match[2]),
+    patch: part(match[3]),
+    prerelease: parsePrerelease(match[4]),
+  };
+}
+
+function comparePrerelease(
+  left: Array<string | number>,
+  right: Array<string | number>
+): number {
+  if (left.length === 0 && right.length === 0) return 0;
+  if (left.length === 0) return 1;
+  if (right.length === 0) return -1;
+  const length = Math.max(left.length, right.length);
+  for (let index = 0; index < length; index++) {
+    const a = left[index];
+    const b = right[index];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    if (a === b) continue;
+    if (typeof a === "number" && typeof b === "number") return a < b ? -1 : 1;
+    if (typeof a === "number") return -1;
+    if (typeof b === "number") return 1;
+    return a < b ? -1 : 1;
+  }
+  return 0;
+}
+
+function compareCore(left: Pick<SemVer, "major" | "minor" | "patch">, right: Pick<SemVer, "major" | "minor" | "patch">): number {
+  return (
+    left.major - right.major ||
+    left.minor - right.minor ||
+    left.patch - right.patch
+  );
+}
+
+function compareSemVer(left: SemVer, right: SemVer): number {
+  const core = compareCore(left, right);
+  return core !== 0 ? core : comparePrerelease(left.prerelease, right.prerelease);
+}
+
+function baseVersion(partial: PartialSemVer): SemVer {
+  return {
+    major: partial.major ?? 0,
+    minor: partial.minor ?? 0,
+    patch: partial.patch ?? 0,
+    prerelease: partial.prerelease,
+  };
+}
+
+function upperBoundFor(partial: PartialSemVer, operator: "^" | "~"): SemVer | null {
+  if (partial.major === null) return null;
+  if (operator === "~") {
+    return partial.minor === null
+      ? { major: partial.major + 1, minor: 0, patch: 0, prerelease: [] }
+      : { major: partial.major, minor: partial.minor + 1, patch: 0, prerelease: [] };
+  }
+  if (partial.major > 0) {
+    return { major: partial.major + 1, minor: 0, patch: 0, prerelease: [] };
+  }
+  if (partial.minor === null) return { major: 1, minor: 0, patch: 0, prerelease: [] };
+  if (partial.minor > 0) {
+    return { major: 0, minor: partial.minor + 1, patch: 0, prerelease: [] };
+  }
+  if (partial.patch === null) return { major: 0, minor: 1, patch: 0, prerelease: [] };
+  return { major: 0, minor: 0, patch: partial.patch + 1, prerelease: [] };
+}
+
+function matchesPartial(
+  local: SemVer,
+  operator: "^" | "~" | ">=" | ">" | "<=" | "<" | "=" | "",
+  partial: PartialSemVer
+): boolean {
+  if (partial.major === null) {
+    return operator === ">" || operator === "<" || operator === "<=" ? false : true;
+  }
+  if (operator === "^" || operator === "~") {
+    const base = baseVersion(partial);
+    const upper = upperBoundFor(partial, operator);
+    return (
+      compareSemVer(local, base) >= 0 &&
+      (upper === null || compareCore(local, upper) < 0)
+    );
+  }
+  const base = baseVersion(partial);
+  if (operator === ">=") return compareSemVer(local, base) >= 0;
+  if (operator === ">") return compareSemVer(local, base) > 0;
+  if (operator === "<") return compareSemVer(local, base) < 0;
+  if (operator === "<=") {
+    if (partial.patch !== null || partial.prerelease.length > 0) {
+      return compareSemVer(local, base) <= 0;
+    }
+    const upper =
+      partial.minor === null
+        ? { major: partial.major + 1, minor: 0, patch: 0, prerelease: [] }
+        : { major: partial.major, minor: partial.minor + 1, patch: 0, prerelease: [] };
+    return compareCore(local, upper) < 0;
+  }
+  if (operator === "=") {
+    if (partial.minor === null) return local.major === partial.major;
+    if (partial.patch === null) {
+      return local.major === partial.major && local.minor === partial.minor;
+    }
+    return compareSemVer(local, base) === 0;
+  }
+  if (local.major !== partial.major) return false;
+  if (partial.minor !== null && local.minor !== partial.minor) return false;
+  if (partial.patch !== null && local.patch !== partial.patch) return false;
+  if (partial.prerelease.length > 0) return compareSemVer(local, base) === 0;
+  return local.prerelease.length === 0;
+}
+
+function matchesComparatorSet(local: SemVer, alternative: string): boolean {
+  const trimmed = alternative.trim();
+  if (!trimmed || trimmed === "*" || trimmed === "x" || trimmed === "X") return true;
+  const hyphen = /^(.+?)\s+-\s+(.+)$/.exec(trimmed);
+  if (hyphen) {
+    const lower = parsePartialSemVer(hyphen[1]!);
+    const upper = parsePartialSemVer(hyphen[2]!);
+    if (!lower || !upper || lower.major === null || upper.major === null) return false;
+    const upperBase = baseVersion(upper);
+    const upperInclusive =
+      upper.minor === null || upper.patch === null
+        ? compareCore(local, upperBase) <= 0
+        : compareSemVer(local, upperBase) <= 0;
+    return compareSemVer(local, baseVersion(lower)) >= 0 && upperInclusive;
+  }
+  const normalized = trimmed.replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1");
+  const tokens = normalized.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const parsed: Array<{ operator: "^" | "~" | ">=" | ">" | "<=" | "<" | "=" | ""; partial: PartialSemVer }> = [];
+  for (const token of tokens) {
+    const match = /^(>=|<=|>|<|=|\^|~)?(.+)$/.exec(token);
+    if (!match) return false;
+    const partial = parsePartialSemVer(match[2]!);
+    if (!partial) return false;
+    parsed.push({
+      operator: (match[1] ?? "") as "^" | "~" | ">=" | ">" | "<=" | "<" | "=" | "",
+      partial,
+    });
+  }
+  if (local.prerelease.length > 0) {
+    const allowed = parsed.some(
+      ({ partial }) =>
+        partial.prerelease.length > 0 &&
+        partial.major === local.major &&
+        partial.minor === local.minor &&
+        partial.patch === local.patch
+    );
+    if (!allowed) return false;
+  }
+  return parsed.every(({ operator, partial }) =>
+    matchesPartial(local, operator, partial)
+  );
+}
+
+function semverSatisfies(local: SemVer, specifier: string): boolean {
+  return specifier
+    .split("||")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .some((alternative) => matchesComparatorSet(local, alternative));
+}
+
 export class WorkspaceDependencyIndex {
   private readonly manifests = new Map<string, { directory: string; manifest: PackageManifest; hash: string }>();
   private readonly packagesByName = new Map<string, string>();
@@ -529,58 +742,9 @@ export class WorkspaceDependencyIndex {
     if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return false;
     const localVersion = local.manifest.version?.replace(/^v/, "");
     if (!localVersion) return false;
-    const versionMatch = /^(\d+)(?:\.(\d+|[x*]))?(?:\.(\d+|[x*]))?/.exec(localVersion);
-    if (!versionMatch) return false;
-    const localParts: [number, number, number] = [
-      Number(versionMatch[1]),
-      versionMatch[2] === undefined || versionMatch[2] === "x" || versionMatch[2] === "*"
-        ? 0
-        : Number(versionMatch[2]),
-      versionMatch[3] === undefined || versionMatch[3] === "x" || versionMatch[3] === "*"
-        ? 0
-        : Number(versionMatch[3]),
-    ];
-    const operator = raw.startsWith("^") ? "^" : raw.startsWith("~") ? "~" : raw.startsWith(">=") ? ">=" : raw.startsWith(">") ? ">" : "";
-    const cleaned = raw.slice(operator.length).trim().split(/\s+/)[0]!.split("||")[0]!.trim();
-    if (cleaned === "*" || cleaned === "x" || cleaned === "X") return true;
-    const wantedMatch = /^(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?$/.exec(cleaned);
-    if (!wantedMatch) return false;
-    const parsePart = (part: string | undefined): number | null => {
-      if (part === undefined) return null;
-      if (part === "x" || part === "X" || part === "*") return null;
-      const value = Number(part);
-      return Number.isFinite(value) ? value : null;
-    };
-    const wanted: [number | null, number | null, number | null] = [
-      parsePart(wantedMatch[1]),
-      parsePart(wantedMatch[2]),
-      parsePart(wantedMatch[3]),
-    ];
-    const wantedMajor = wanted[0];
-    if (wantedMajor === null) return true;
-    if (operator === "^") {
-      if (localParts[0] !== wantedMajor) return false;
-      if (wantedMajor === 0 && wanted[1] !== null && localParts[1] !== wanted[1]) return false;
-      return true;
-    }
-    if (operator === "~") {
-      if (localParts[0] !== wantedMajor) return false;
-      if (wanted[1] !== null && localParts[1] !== wanted[1]) return false;
-      return wanted[2] === null || localParts[2] >= wanted[2];
-    }
-    if (operator === ">=" || operator === ">") {
-      const compare =
-        (localParts[0] - wantedMajor) ||
-        (localParts[1] - (wanted[1] ?? 0)) ||
-        (localParts[2] - (wanted[2] ?? 0));
-      return operator === ">=" ? compare >= 0 : compare > 0;
-    }
-    for (let index = 0; index < 3; index++) {
-      const part = wanted[index] ?? null;
-      if (part === null) continue;
-      if (localParts[index] !== part) return false;
-    }
-    return true;
+    const parsedLocal = parseSemVer(localVersion);
+    if (!parsedLocal) return false;
+    return semverSatisfies(parsedLocal, raw);
   }
 
   private importerKey(directory: string): string {

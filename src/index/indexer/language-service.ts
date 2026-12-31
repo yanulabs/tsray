@@ -11,7 +11,7 @@ export interface LanguageServiceOptions {
   documentRegistry: ts.DocumentRegistry;
 }
 
-const defaultLibDirectory = path.resolve(path.dirname(ts.getDefaultLibFilePath({})));
+const defaultLibDirectory = canonicalPath(path.dirname(ts.getDefaultLibFilePath({})));
 const normalizeRegistryPath = (filePath: string): string => {
   const resolved = path.resolve(filePath);
   return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
@@ -23,7 +23,7 @@ export function isTypeScriptDefaultLibFile(fileName: string): boolean {
   const resolved = path.resolve(fileName);
   return (
     normalizeRegistryPath(path.dirname(resolved)) === normalizedDefaultLibDirectory &&
-    /^lib\..*\.d\.ts$/i.test(path.basename(resolved))
+    /^lib(?:\..+)?\.d\.ts$/i.test(path.basename(resolved))
   );
 }
 

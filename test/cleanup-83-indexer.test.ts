@@ -180,7 +180,7 @@ describe("#83 shared accumulator serialization", () => {
     const hasher = new ProjectCacheHasher(root, new Map());
     const manifest = {
       staticFingerprint: "static",
-      files: [["tsconfig.json", 1, 2] as [string, number, number]],
+      files: [["tsconfig.json", 1, 2, 3] as [string, number, number, number]],
       sourceHashes: [["tsconfig.json", "source-hash"] as [string, string]],
     };
 

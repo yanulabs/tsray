@@ -19,6 +19,7 @@ import type {
   SerializedProjectIndex,
 } from "./types.js";
 import { toSerializedProjectIndex } from "./serialize.js";
+import { canonicalPath } from "./symbol-utils.js";
 import type { WorkspaceDependencyIndex } from "../dependencies.js";
 
 type SourceHashCache = Map<
@@ -123,26 +124,43 @@ export class ProjectCacheHasher {
   resolveProjectSources(
     project: ParsedProject,
     cachedManifest: ProjectSourceManifest | undefined,
-    context: ProjectHashContext = {}
+    context: ProjectHashContext = {},
+    options: { dirtyFiles?: ReadonlySet<string> } = {}
   ): ResolvedProjectSources {
     const staticFingerprint = this.computeProjectStaticFingerprint(project, context);
-    const files = project.ownedFiles.map((file): [string, number, number] => {
+    const dirtyFiles = options.dirtyFiles;
+    const hasDirtyFile =
+      dirtyFiles !== undefined &&
+      dirtyFiles.size > 0 &&
+      project.ownedFiles.some(
+        (file) =>
+          dirtyFiles.has(file) ||
+          dirtyFiles.has(path.resolve(file)) ||
+          dirtyFiles.has(canonicalPath(file))
+      );
+    const files = project.ownedFiles.map((file): [string, number, number, number] => {
       const key = this.cacheFilePath(file);
       try {
         const stat = fs.statSync(file);
-        return [key, stat.size, stat.mtimeMs];
+        return [key, stat.size, stat.mtimeMs, stat.ctimeMs];
       } catch {
-        return [key, -1, -1];
+        return [key, -1, -1, -1];
       }
     });
     if (
+      !hasDirtyFile &&
       cachedManifest &&
       cachedManifest.staticFingerprint === staticFingerprint &&
       cachedManifest.files.length === files.length &&
       cachedManifest.sourceHashes.length === files.length &&
       cachedManifest.files.every((entry, index) => {
         const current = files[index]!;
-        return entry[0] === current[0] && entry[1] === current[1] && entry[2] === current[2];
+        return (
+          entry[0] === current[0] &&
+          entry[1] === current[1] &&
+          entry[2] === current[2] &&
+          entry[3] === current[3]
+        );
       })
     ) {
       return {

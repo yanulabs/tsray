@@ -133,7 +133,7 @@ export interface ProjectIndexMetrics {
 }
 
 /** Stored project-cache format version; also used as the input-hash domain version. */
-export const PROJECT_CACHE_VERSION = 7;
+export const PROJECT_CACHE_VERSION = 8;
 
 /**
  * Stat-based source manifest stored with a cached project entry. It lets a
@@ -142,7 +142,7 @@ export const PROJECT_CACHE_VERSION = 7;
  */
 export interface ProjectSourceManifest {
   staticFingerprint: string;
-  files: Array<[string, number, number]>;
+  files: Array<[string, number, number, number]>;
   sourceHashes: Array<[string, string]>;
 }
 

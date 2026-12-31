@@ -154,7 +154,9 @@ export type ReferenceNodeHandler = (
   state: ReferenceEdgeState
 ) => void;
 
-function isWriteAccess(node: ts.PropertyAccessExpression): boolean {
+type PropertyAccessMode = "read" | "write" | "readwrite";
+
+function propertyAccessMode(node: ts.PropertyAccessExpression): PropertyAccessMode {
   let current: ts.Node = node;
   while (
     current.parent &&
@@ -167,19 +169,21 @@ function isWriteAccess(node: ts.PropertyAccessExpression): boolean {
     current = current.parent;
   }
   const parent = current.parent;
-  if (!parent) return false;
+  if (!parent) return "read";
   if (ts.isBinaryExpression(parent) && parent.left === current) {
     const operator = parent.operatorToken.kind;
-    return operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
+    if (operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment) {
+      return operator === ts.SyntaxKind.EqualsToken ? "write" : "readwrite";
+    }
   }
   if (
     (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
     (parent.operator === ts.SyntaxKind.PlusPlusToken ||
       parent.operator === ts.SyntaxKind.MinusMinusToken)
   ) {
-    return true;
+    return "readwrite";
   }
-  return false;
+  return "read";
 }
 
 function isContextArgument(
@@ -357,21 +361,29 @@ export function handlePropertyAccessReference(
     ts.isJsxSelfClosingElement(parent) ||
     ts.isTaggedTemplateExpression(parent);
   if (handledElsewhere) return;
-  const write = isWriteAccess(node);
-  const target = state.resolveDeclarationTarget(
-    state.checker,
-    node,
-    state.declToId,
-    write ? "set" : "get"
-  );
+  const mode = propertyAccessMode(node);
   const propertySymbol =
     state.checker.getSymbolAtLocation(node) ?? state.checker.getSymbolAtLocation(node.name);
+  const accessors: Array<"get" | "set"> =
+    mode === "write" ? ["set"] : mode === "readwrite" ? ["set", "get"] : ["get"];
+  const targets = accessors.map((preferAccessor) =>
+    state.resolveDeclarationTarget(
+      state.checker,
+      node,
+      state.declToId,
+      preferAccessor
+    )
+  );
   // Only emit when the access resolves directly to an indexed symbol.
   // Accesses to unindexed fields/members fall back to the containing
   // class/interface, which would pollute that type's references with
   // every property read.
-  if (target && state.isDirectIndexedSymbol(propertySymbol)) {
-    state.addEdge(currentId, target, "references", state.relative, line);
+  if (state.isDirectIndexedSymbol(propertySymbol) && targets.some(Boolean)) {
+    for (const target of targets) {
+      if (target) {
+        state.addEdge(currentId, target, "references", state.relative, line);
+      }
+    }
     state.skipReferenceNodes.add(node.name);
   }
 }

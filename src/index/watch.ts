@@ -150,6 +150,10 @@ export class IndexController {
     this.queuedRebuild = null;
     let reload = false;
     if (this.pendingFiles.size > 0 || this.needsConfigReload) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
       const files = [...this.pendingFiles];
       reload = this.needsConfigReload;
       this.pendingFiles.clear();

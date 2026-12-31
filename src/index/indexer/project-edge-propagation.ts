@@ -27,16 +27,47 @@ export function propagateModuleScopeReferenceEdges(
     list.push(edge);
     moduleTargets.set(fromFile, list);
   }
+  if (moduleTargets.size === 0) return;
+
+  const importsFrom = new Map<string, Set<string>>();
   for (const importEdge of fileImports) {
     if (importEdge.typeOnly || importEdge.fromFile === importEdge.toFile) continue;
-    for (const edge of moduleTargets.get(importEdge.toFile) ?? []) {
-      addEdge(
-        `file:${importEdge.fromFile}`,
-        edge.toId,
-        edge.kind,
-        edge.file,
-        edge.line
-      );
+    let imported = importsFrom.get(importEdge.fromFile);
+    if (!imported) {
+      imported = new Set();
+      importsFrom.set(importEdge.fromFile, imported);
+    }
+    imported.add(importEdge.toFile);
+  }
+
+  // Importing a module evaluates its module scope transitively, so copy the
+  // module-level reference targets of every reachable import to the importer.
+  for (const importer of importsFrom.keys()) {
+    const reachable = new Set<string>();
+    const queue = [...(importsFrom.get(importer) ?? [])];
+    while (queue.length > 0) {
+      const current = queue.pop()!;
+      if (current === importer || reachable.has(current)) continue;
+      reachable.add(current);
+      for (const next of importsFrom.get(current) ?? []) {
+        if (!reachable.has(next)) queue.push(next);
+      }
+    }
+    const emitted = new Set<string>();
+    for (const file of reachable) {
+      for (const edge of moduleTargets.get(file) ?? []) {
+        const key = `${edge.toId}|${edge.kind}|${edge.file}:${edge.line}|${edge.via ?? ""}`;
+        if (emitted.has(key)) continue;
+        emitted.add(key);
+        addEdge(
+          `file:${importer}`,
+          edge.toId,
+          edge.kind,
+          edge.file,
+          edge.line,
+          edge.via
+        );
+      }
     }
   }
 }

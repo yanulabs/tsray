@@ -16,6 +16,8 @@ import {
   isTypeScriptDefaultLibFile,
 } from "./indexer/language-service.js";
 import { resolveProjectEntries } from "./indexer/project-resolver.js";
+import { createEdgeCollector } from "./indexer/project-edge-collector.js";
+import { propagateModuleScopeReferenceEdges } from "./indexer/project-edge-propagation.js";
 import { loadProjects } from "./indexer/project-loader.js";
 import {
   indexProjectsInParallel,
@@ -343,6 +345,26 @@ export class TsReactIndexer {
       this.documentRegistry = createLanguageServiceDocumentRegistry();
     }
 
+    if (this.dirtyFiles.size > 0 && this.projectEntryCache.size > 0) {
+      const projectsByPath = new Map(
+        this.parsedProjects.map((project) => [project.path, project])
+      );
+      for (const [projectPath, entry] of this.projectEntryCache) {
+        if (!entry.sourceManifest) continue;
+        const project = projectsByPath.get(projectPath);
+        if (!project) continue;
+        const affected = project.ownedFiles.some(
+          (file) =>
+            this.dirtyFiles.has(file) ||
+            this.dirtyFiles.has(path.resolve(file)) ||
+            this.dirtyFiles.has(canonicalPath(file))
+        );
+        if (affected) {
+          this.projectEntryCache.set(projectPath, { ...entry, sourceManifest: undefined });
+        }
+      }
+    }
+
     if (membershipChanged) {
       this.dependencyIndex = null;
       this.loadProjects();
@@ -397,6 +419,12 @@ export class TsReactIndexer {
     this.dirtyFiles.clear();
 
     const { symbols, edges, fileImports, files, modules: moduleSet, warnings, prodErrors } = accumulator;
+    const { addEdge } = createEdgeCollector({
+      symbols,
+      edges,
+      seenEdges: accumulator.seenEdges,
+    });
+    propagateModuleScopeReferenceEdges(edges, fileImports, addEdge);
     const validEdges = edges.filter((edge) => symbols.has(edge.toId));
     edges.length = 0;
     edges.push(...validEdges);
@@ -494,6 +522,7 @@ export class TsReactIndexer {
         cacheHasher: this.cacheHasher,
         config: this.config,
         packageEntrypoints: this.packageEntrypoints,
+        dirtyFiles: this.dirtyFiles,
         runProjects: (projects, diagnostics) =>
           this.runProjects(projects, diagnostics),
         indexProjectLocal: (project, diagnostics) =>

@@ -422,6 +422,24 @@ function accessorMemberName(node: ts.GetAccessorDeclaration | ts.SetAccessorDecl
   return baseName;
 }
 
+function topLevelVariableDeclaration(node: ts.Node): ts.VariableDeclaration | null {
+  let current = node;
+  while (
+    ts.isBindingElement(current) ||
+    ts.isObjectBindingPattern(current) ||
+    ts.isArrayBindingPattern(current)
+  ) {
+    if (!current.parent) return null;
+    current = current.parent;
+  }
+  if (!ts.isVariableDeclaration(current)) return null;
+  const list = current.parent;
+  if (!list || !ts.isVariableDeclarationList(list)) return null;
+  const statement = list.parent;
+  if (!statement || !ts.isVariableStatement(statement)) return null;
+  return statement.parent && ts.isSourceFile(statement.parent) ? current : null;
+}
+
 export function symbolIdForDeclaration(node: ts.Node, root: string): string | null {
   const sourceFile = node.getSourceFile();
   if (!sourceFile || sourceFile.isDeclarationFile) return null;
@@ -437,10 +455,11 @@ export function symbolIdForDeclaration(node: ts.Node, root: string): string | nu
   if (ts.isInterfaceDeclaration(node)) return `sym:${relative}#${node.name.text}`;
   if (ts.isTypeAliasDeclaration(node)) return `sym:${relative}#${node.name.text}`;
   if (ts.isEnumDeclaration(node)) return `sym:${relative}#${node.name.text}`;
-  if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-    return `sym:${relative}#${node.name.text}`;
-  }
-  if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
+  if (
+    (ts.isVariableDeclaration(node) || ts.isBindingElement(node)) &&
+    ts.isIdentifier(node.name) &&
+    topLevelVariableDeclaration(node)
+  ) {
     return `sym:${relative}#${node.name.text}`;
   }
   if (ts.isConstructorDeclaration(node)) {
