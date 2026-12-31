@@ -13,6 +13,9 @@ describe("glob matching", () => {
     expect(matchesAny(DEFAULT_ENTRYPOINTS, "app/profile/index.tsx")).toBe(true);
     expect(matchesAny(DEFAULT_ENTRYPOINTS, "app/profile/_layout.tsx")).toBe(true);
     expect(matchesAny(DEFAULT_ENTRYPOINTS, "src/app/dashboard/route.ts")).toBe(true);
+    expect(matchesAny(DEFAULT_ENTRYPOINTS, "vite.config.ts")).toBe(true);
+    expect(matchesAny(DEFAULT_ENTRYPOINTS, "vitest.config.mjs")).toBe(true);
+    expect(matchesAny(DEFAULT_ENTRYPOINTS, "playwright.config.js")).toBe(true);
   });
 
   it("supports braces, globstar, and question marks", () => {

@@ -37,6 +37,7 @@ export function handleDiff(rest: string[], values: CliValues): void {
     const result = runArchitecturalDiff(target, baseRef, gates, {
       tsconfig: stringValue(values.tsconfig),
       workspace: boolValue(values.workspace),
+      workspaceScope: boolValue(values["all-configs"]) ? false : undefined,
     });
     process.stdout.write(
       format === "md"

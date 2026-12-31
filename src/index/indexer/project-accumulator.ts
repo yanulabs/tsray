@@ -23,7 +23,9 @@ export function mergeProjectEntry(target: IndexAccumulator, source: ProjectCache
     for (const symbol of source.symbols) {
       const existing = target.symbols.get(symbol.id);
       if (!existing) {
-        target.symbols.set(symbol.id, symbol);
+        // Cached entries and previously served snapshots must stay immutable:
+        // buildIndex mutates merged symbols (hashes, export flags) in place.
+        target.symbols.set(symbol.id, { ...symbol });
         continue;
       }
       existing.exported ||= symbol.exported;
@@ -34,18 +36,18 @@ export function mergeProjectEntry(target: IndexAccumulator, source: ProjectCache
       const key = `${edge.fromId}|${edge.toId}|${edge.kind}|${edge.file}:${edge.line}|${edge.via ?? ""}`;
       if (target.seenEdges.has(key)) continue;
       target.seenEdges.add(key);
-      target.edges.push(edge);
+      target.edges.push({ ...edge });
     }
     for (const edge of source.fileImports) {
       const key = `${edge.fromFile}|${edge.toFile}|${edge.line}|${edge.typeOnly ? "type" : "value"}`;
       if (target.seenFileImports.has(key)) continue;
       target.seenFileImports.add(key);
-      target.fileImports.push(edge);
+      target.fileImports.push({ ...edge });
     }
     for (const file of source.files) {
       if (!target.files.has(file.path)) target.files.set(file.path, { ...file });
     }
-    target.warnings.push(...source.warnings);
-    target.prodErrors.push(...source.prodErrors);
+    for (const warning of source.warnings) target.warnings.push({ ...warning });
+    for (const error of source.prodErrors) target.prodErrors.push({ ...error });
     for (const module of source.modules) target.modules.add(module);
   }

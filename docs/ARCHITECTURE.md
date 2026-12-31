@@ -107,7 +107,13 @@ then:
    `ts.parseJsonConfigFileContent`.
 2. Follows project references recursively and discovers workspace package configs that belong
    to packages declared by `pnpm-workspace.yaml` or `package.json#workspaces` (root configs
-   and explicit references remain included).
+   and explicit references remain included). Workspace scoping is on by default; opt out to
+   restore full tsconfig discovery with `--all-configs` (`index`, `serve`, `export`, `diff`),
+   `TSRAY_WORKSPACE_SCOPE=off` (also `false`), or `"workspaceScope": false` in `tsray.json`.
+   Precedence is CLI flag, then environment, then config file, then the scoped default. The
+   effective mode is part of per-project cache input hashes and the snapshot digest, so
+   switching modes never reuses cached results from the other mode. Explicit `exclude` and
+   `includeTestConfigs` config filters still apply when workspace scoping is disabled.
 3. Assigns each source file to the broadest applicable project root and creates a separate
    `LanguageService` for each owned project. Project references and workspace metadata remain
    available for cross-package type resolution.

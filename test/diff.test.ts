@@ -3,9 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import {
+  GitDiffError,
   InvalidDiffGateError,
+  assertTrackedConfigsDiscovered,
   diffMarkdown,
   prepareBaseWorktree,
   runArchitecturalDiff,
@@ -229,6 +231,129 @@ describe("architectural diff", () => {
     expect(markdown).toContain("## Breaking API Changes");
     expect(markdown).toContain("## New Dead Code");
   }, 120_000);
+
+  it("ignores tracked tsconfigs in undeclared workspace packages and disabled test configs", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-workspace-scope-"));
+    cleanup.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "scoped-diff", private: true }));
+    write(repo, "pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
+    write(repo, "tsray.json", JSON.stringify({ includeTestConfigs: false }));
+    write(
+      repo,
+      "tsconfig.json",
+      JSON.stringify({ files: [], references: [{ path: "./packages/app" }] })
+    );
+    write(
+      repo,
+      "packages/app/package.json",
+      JSON.stringify({ name: "@scope/app", private: true })
+    );
+    write(
+      repo,
+      "packages/app/tsconfig.json",
+      JSON.stringify({
+        compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true },
+        include: ["src"],
+      })
+    );
+    write(
+      repo,
+      "packages/app/tsconfig.test.json",
+      JSON.stringify({ extends: "./tsconfig.json", include: ["src", "test"] })
+    );
+    write(repo, "packages/app/src/index.ts", "export function greet(): string { return 'hi'; }\n");
+    write(
+      repo,
+      "packages/app/test/index.test.ts",
+      "import { greet } from '../src/index';\nexport const value = greet();\n"
+    );
+    write(
+      repo,
+      "vendor/extra/package.json",
+      JSON.stringify({ name: "vendored-extra", private: true })
+    );
+    write(
+      repo,
+      "vendor/extra/tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+    );
+    write(repo, "vendor/extra/src/index.ts", "export const vendorValue = 1;\n");
+    git(repo, ["init", "-q"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "base"]);
+
+    const result = runArchitecturalDiff(repo, "HEAD", [], { workspace: true, parallel: false });
+    expect(result.base_prod_errors).toBe(0);
+    expect(result.head_prod_errors).toBe(0);
+    expect(result.base.projects).toBe(1);
+    expect(result.base.files).toBe(1);
+  }, 60_000);
+
+  it("still rejects missing tracked tsconfigs from declared workspace packages", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-missing-config-"));
+    cleanup.push(repo);
+    write(repo, "package.json", JSON.stringify({ name: "missing-config", private: true }));
+    write(repo, "pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
+    write(repo, "packages/app/package.json", JSON.stringify({ name: "@scope/app", private: true }));
+    write(
+      repo,
+      "packages/app/tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+    );
+    write(repo, "packages/app/src/index.ts", "export const value = 1;\n");
+    write(repo, "vendor/extra/package.json", JSON.stringify({ name: "vendored", private: true }));
+    write(
+      repo,
+      "vendor/extra/tsconfig.json",
+      JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+    );
+    write(repo, "vendor/extra/src/index.ts", "export const vendorValue = 1;\n");
+    git(repo, ["init", "-q"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "base"]);
+
+    expect(() =>
+      assertTrackedConfigsDiscovered(fs.realpathSync(repo), fs.realpathSync(repo), [], { workspace: true })
+    ).toThrow("base worktree discovery missed tracked tsconfigs: packages/app/tsconfig.json");
+  });
+
+  it("validates the git repository and base ref before building the HEAD index", () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-base-ref-"));
+    const nonGit = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-non-git-"));
+    cleanup.push(repo, nonGit);
+    write(repo, "package.json", JSON.stringify({ name: "base-ref-test", private: true }));
+    write(
+      repo,
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    write(repo, "src/index.ts", "export const value = 1;\n");
+    git(repo, ["init", "-q"]);
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "base"]);
+    write(nonGit, "package.json", JSON.stringify({ name: "non-git-test", private: true }));
+    write(
+      nonGit,
+      "tsconfig.json",
+      JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", strict: true }, include: ["src"] })
+    );
+    write(nonGit, "src/index.ts", "export const value = 1;\n");
+
+    const buildIndex = vi.spyOn(TsReactIndexer.prototype, "buildIndex");
+    try {
+      expect(() =>
+        runArchitecturalDiff(repo, "missing-base-ref", [], { parallel: false })
+      ).toThrow(GitDiffError);
+      expect(buildIndex).not.toHaveBeenCalled();
+
+      expect(() => runArchitecturalDiff(nonGit, "HEAD", [], { parallel: false })).toThrow(
+        GitDiffError
+      );
+      expect(buildIndex).not.toHaveBeenCalled();
+    } finally {
+      buildIndex.mockRestore();
+    }
+  });
 
   it("allows non-workspace repos with extra tracked fixture or sub-app tsconfigs", () => {
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-diff-extra-tsconfig-"));

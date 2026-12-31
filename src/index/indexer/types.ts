@@ -12,6 +12,8 @@ import type {
 export interface IndexerOptions {
   tsconfig?: string;
   workspace?: boolean;
+  /** Disable workspace package scoping to index every discovered tsconfig. */
+  workspaceScope?: boolean;
   /** Recompute diagnostics unless a matching persistent workspace cache exists. */
   fullDiagnostics?: boolean;
   /** Serve and persist the semantic graph even when production diagnostics exist. */
@@ -66,6 +68,7 @@ export interface IndexerBootstrap {
   tsconfigPath: string;
   tsconfigPaths: string[];
   workspace: boolean;
+  workspaceScope: boolean;
   config: ReturnType<typeof resolveProject>["config"];
   projects: ParsedProject[];
   packageEntrypoints: string[];
