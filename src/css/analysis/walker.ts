@@ -49,16 +49,99 @@ export class CssRuleWalker {
     this.walkContainer(ast.children.toArray(), context, state);
   }
 
-  private registerLayer(name: string): string {
+  private registerLayer(name: string, parent: string | null = null): string {
     const existing = this.state.layerOrder.get(name);
     if (existing !== undefined) return name;
-    this.state.layerOrder.set(name, this.state.nextLayer++);
-    this.state.layers.push({ name, order: this.state.layerOrder.get(name)! });
+    const order = this.state.nextLayer++;
+    this.state.layerOrder.set(name, order);
+    this.state.layers.push({ name, order });
+    const children = this.state.layerChildren.get(parent) ?? [];
+    children.push(name);
+    this.state.layerChildren.set(parent, children);
     return name;
   }
 
   private qualifiedLayer(parent: string | null, name: string): string {
     return parent ? `${parent}.${name}` : name;
+  }
+
+  private registerLayerPath(parent: string | null, name: string): string {
+    if (name.startsWith("#anonymous-")) {
+      return this.registerLayer(this.qualifiedLayer(parent, name), parent);
+    }
+    const segments = name.split(".").filter(Boolean);
+    let currentParent = parent;
+    let fullName = name;
+    for (const segment of segments) {
+      fullName = this.qualifiedLayer(currentParent, segment);
+      this.registerLayer(fullName, currentParent);
+      currentParent = fullName;
+    }
+    return fullName;
+  }
+
+  private layerNames(node: Atrule): string[] {
+    return preludeText(node.prelude)
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * Register `@layer a, b;` statements that precede `@import` rules before the
+   * imported stylesheets are walked. CSS Cascade Level 5 gives these leading
+   * statements priority over layers declared inside imported stylesheets.
+   */
+  preRegisterLeadingLayers(ast: CssNode): void {
+    if (ast.type !== "StyleSheet") return;
+    for (const child of ast.children) {
+      if (
+        child.type === "Comment" ||
+        child.type === "CDO" ||
+        child.type === "CDC"
+      ) {
+        continue;
+      }
+      if (child.type !== "Atrule") break;
+      const name = child.name.toLowerCase();
+      if (name === "charset") continue;
+      if (name === "layer" && !child.block) {
+        for (const layerName of this.layerNames(child)) {
+          this.registerLayerPath(null, layerName);
+        }
+        continue;
+      }
+      break;
+    }
+  }
+
+  /**
+   * CSS Cascade Level 5 orders nested layers inside their parent's slot, with
+   * a parent layer's own unlayered rules treated as an implicit final sublayer.
+   * A post-order traversal gives each layer the correct global rank while
+   * preserving top-level declaration order.
+   */
+  finalizeLayerOrder(): void {
+    const order = new Map<string, number>();
+    let next = 1;
+    const visit = (name: string): void => {
+      for (const child of this.state.layerChildren.get(name) ?? []) {
+        visit(child);
+      }
+      order.set(name, next++);
+    };
+    for (const root of this.state.layerChildren.get(null) ?? []) {
+      visit(root);
+    }
+    this.state.layerOrder = order;
+    for (const layer of this.state.layers) {
+      layer.order = order.get(layer.name) ?? layer.order;
+    }
+    for (const rule of this.state.rules) {
+      if (rule.layer) {
+        rule.layerOrder = order.get(rule.layer) ?? null;
+      }
+    }
   }
 
   private collectThemeVariables(
@@ -169,13 +252,10 @@ export class CssRuleWalker {
     }
 
     if (name === "layer") {
-      const names = preludeText(node.prelude)
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
+      const names = this.layerNames(node);
       if (!block) {
         for (const layerName of names) {
-          this.registerLayer(this.qualifiedLayer(context.layer, layerName));
+          this.registerLayerPath(context.layer, layerName);
         }
         return;
       }
@@ -184,7 +264,7 @@ export class CssRuleWalker {
       const localName =
         names[0] ??
         `#anonymous-${this.state.anonymousLayer}@${state.relative}:${line}`;
-      const fullName = this.registerLayer(this.qualifiedLayer(context.layer, localName));
+      const fullName = this.registerLayerPath(context.layer, localName);
       this.walkContainer(
         block.children.toArray(),
         {

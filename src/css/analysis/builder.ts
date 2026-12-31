@@ -137,9 +137,11 @@ export class CssAnalysisBuilder {
       });
       return;
     }
+    this.analyzedFiles.add(absolute);
 
-    // Process @import dependencies before the importing stylesheet so global
-    // layer statements keep document order.
+    // Leading @layer statements before @import declare layer order for the
+    // stylesheet and its imports, so register them before walking imports.
+    this.walker.preRegisterLeadingLayers(ast);
     for (const dependency of this.importsFromAst(ast, absolute)) {
       this.addFile(dependency, allowGenerated);
     }
@@ -192,6 +194,7 @@ export class CssAnalysisBuilder {
   }
 
   finish(): CssDiagnostic[] {
+    this.walker.finalizeLayerOrder();
     this.state.diagnostics.push(
       ...validateCssVariables(
         this.state.variables,
