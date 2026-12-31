@@ -172,7 +172,7 @@ export function consume(config: Ns.Config): unknown[] {
     fs.cpSync(workspaceFixture, root, { recursive: true });
     fs.writeFileSync(
       path.join(root, "packages/ui/src/extraction.tsx"),
-      `${REACT_SHIM}import { createContext } from "react";
+      `import { createContext } from "react";
 
 export const CONFIG = { timeout: 5000 };
 export function helper() { return 1; }
