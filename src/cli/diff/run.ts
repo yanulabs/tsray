@@ -100,6 +100,7 @@ export function runArchitecturalDiff(
       workspace: baseIndexer.workspace,
       exclude: baseIndexer.config.exclude,
       includeTestConfigs: baseIndexer.config.includeTestConfigs,
+      workspaceScope: baseIndexer.workspaceScope,
     });
     if (process.env.TSRAY_DIFF_PROFILE === "1") {
       const baseMetrics = baseSnapshot.projectMetrics;

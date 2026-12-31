@@ -57,6 +57,46 @@ function normalizeRoot(input: string): string {
   return fs.realpathSync(dir);
 }
 
+const WORKSPACE_SCOPE_OFF = new Set(["off", "false", "0", "no"]);
+const WORKSPACE_SCOPE_ON = new Set(["on", "true", "1", "yes"]);
+
+function parseWorkspaceScopeConfig(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (WORKSPACE_SCOPE_OFF.has(normalized)) return false;
+    if (WORKSPACE_SCOPE_ON.has(normalized)) return true;
+  }
+  return true;
+}
+
+/** Parses TSRAY_WORKSPACE_SCOPE; undefined/empty means "not specified". */
+export function parseWorkspaceScopeEnv(
+  value: string | undefined = process.env.TSRAY_WORKSPACE_SCOPE
+): boolean | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (WORKSPACE_SCOPE_OFF.has(normalized)) return false;
+  if (WORKSPACE_SCOPE_ON.has(normalized)) return true;
+  throw new Error(`Invalid TSRAY_WORKSPACE_SCOPE: ${value} (expected on or off)`);
+}
+
+/**
+ * Resolves workspace scoping with precedence: explicit CLI option > env
+ * (TSRAY_WORKSPACE_SCOPE) > tsray config file > default (scoped).
+ */
+export function resolveWorkspaceScope(
+  option: boolean | undefined,
+  config: Pick<TsrayConfig, "workspaceScope">,
+  environment: string | undefined = process.env.TSRAY_WORKSPACE_SCOPE
+): boolean {
+  if (option !== undefined) return option;
+  const fromEnv = parseWorkspaceScopeEnv(environment);
+  if (fromEnv !== undefined) return fromEnv;
+  return config.workspaceScope !== false;
+}
+
 export function loadConfig(root: string): TsrayConfig {
   const candidates = [
     path.join(root, "tsray.json"),
@@ -88,6 +128,7 @@ export function loadConfig(root: string): TsrayConfig {
     exclude: stringArray(raw.exclude),
     projects: stringArray(raw.projects),
     includeTestConfigs: typeof raw.includeTestConfigs === "boolean" ? raw.includeTestConfigs : true,
+    workspaceScope: parseWorkspaceScopeConfig(raw.workspaceScope),
     projectId: typeof raw.projectId === "string" && raw.projectId.trim() ? raw.projectId.trim() : undefined,
     summaries: {
       promptVersion:
@@ -269,7 +310,11 @@ export function createWorkspaceConfigFilter(
   };
 }
 
-function discoverWorkspaceConfigs(root: string, config: TsrayConfig): string[] {
+function discoverWorkspaceConfigs(
+  root: string,
+  config: TsrayConfig,
+  workspaceScope: boolean
+): string[] {
   const results = ts.sys.readDirectory(
     root,
     [".json"],
@@ -280,6 +325,7 @@ function discoverWorkspaceConfigs(root: string, config: TsrayConfig): string[] {
   const isWorkspaceConfig = createWorkspaceConfigFilter(root, {
     includeTestConfigs: config.includeTestConfigs,
     exclude: config.exclude,
+    workspaceScope,
   });
   return results
     .map((file) => path.resolve(file))
@@ -292,7 +338,7 @@ function discoverWorkspaceConfigs(root: string, config: TsrayConfig): string[] {
  */
 export function resolveProject(
   inputPath: string,
-  options: { tsconfig?: string; workspace?: boolean } = {}
+  options: { tsconfig?: string; workspace?: boolean; workspaceScope?: boolean } = {}
 ): ResolvedProject {
   const start = normalizeRoot(inputPath);
 
@@ -326,6 +372,7 @@ export function resolveProject(
   }
 
   const config = loadConfig(root);
+  const workspaceScope = resolveWorkspaceScope(options.workspaceScope, config);
   const configSet = new Set<string>();
   const seenReferences = new Set<string>();
   const addConfig = (configPath: string): void => {
@@ -357,7 +404,7 @@ export function resolveProject(
   }
 
   if (!primaryTsconfigPath || options.workspace || isWorkspaceRoot(root)) {
-    for (const discovered of discoverWorkspaceConfigs(root, config)) {
+    for (const discovered of discoverWorkspaceConfigs(root, config, workspaceScope)) {
       // Prefer leaf project configs. Solution roots are followed through references.
       addConfig(discovered);
       addReferences(discovered);
@@ -377,6 +424,7 @@ export function resolveProject(
     tsconfigPaths,
     primaryTsconfigPath: primary,
     workspace: Boolean(options.workspace) || isWorkspaceRoot(root),
+    workspaceScope,
     config,
   };
 }

@@ -310,6 +310,11 @@ export interface TsrayConfig {
   projects: string[];
   /** Whether to auto-discover sibling test tsconfigs (e.g. tsconfig.test.json). */
   includeTestConfigs: boolean;
+  /**
+   * Scope workspace discovery to packages declared by pnpm-workspace.yaml or
+   * package.json#workspaces. Defaults to true; false restores full discovery.
+   */
+  workspaceScope: boolean;
   /** Optional project name override. */
   projectId?: string;
   summaries: {
@@ -328,5 +333,7 @@ export interface ResolvedProject {
   tsconfigPaths: string[];
   primaryTsconfigPath: string;
   workspace: boolean;
+  /** Effective workspace discovery scope after CLI, env, and config precedence. */
+  workspaceScope: boolean;
   config: TsrayConfig;
 }

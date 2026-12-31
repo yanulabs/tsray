@@ -29,6 +29,7 @@ export interface ProjectHashContext {
   config?: {
     entrypoints?: readonly string[];
     exclude?: readonly string[];
+    workspaceScope?: boolean;
   };
   packageEntrypoints?: readonly string[];
 }
@@ -77,6 +78,7 @@ export class ProjectCacheHasher {
       config: {
         entrypoints: [...(context.config?.entrypoints ?? [])],
         exclude: [...(context.config?.exclude ?? [])],
+        workspaceScope: context.config?.workspaceScope !== false,
       },
       packageEntrypoints: [...(context.packageEntrypoints ?? [])].sort(),
     };
@@ -301,7 +303,8 @@ export class ProjectCacheHasher {
     files: Map<string, FileRecord>,
     fileImports: FileImportEdge[],
     cycles: string[][],
-    modules: Set<string>
+    modules: Set<string>,
+    workspaceScope = true
   ): string {
     const hash = createHash("sha256");
     const add = (label: string, value: unknown): void => {
@@ -321,6 +324,7 @@ export class ProjectCacheHasher {
     add("imports", canonical(fileImports, (edge) => stableStringify(edge)));
     add("cycles", canonical(cycles, (cycle) => stableStringify(cycle)));
     add("modules", [...modules].sort());
+    add("workspaceScope", workspaceScope);
     return hash.digest("hex");
   }
 

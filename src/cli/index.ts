@@ -23,6 +23,7 @@ async function main(): Promise<void> {
       "port-file": { type: "string" },
       tsconfig: { type: "string" },
       workspace: { type: "boolean", default: false },
+      "all-configs": { type: "boolean", default: false },
       "allow-errors": { type: "boolean" },
       "log-level": { type: "string" },
       scope: { type: "string" },

@@ -65,9 +65,10 @@ export class TsReactIndexer {
   tsconfigPath: string;
   tsconfigPaths: string[];
   readonly workspace: boolean;
+  workspaceScope: boolean;
   readonly allowErrors: boolean;
   private readonly parallel: boolean;
-  private readonly resolveOptions: { tsconfig?: string; workspace?: boolean };
+  private readonly resolveOptions: { tsconfig?: string; workspace?: boolean; workspaceScope?: boolean };
   config: ReturnType<typeof resolveProject>["config"];
   readonly typescriptVersion = ts.version;
 
@@ -99,9 +100,13 @@ export class TsReactIndexer {
       this.tsconfigPath = bootstrap.tsconfigPath;
       this.tsconfigPaths = bootstrap.tsconfigPaths;
       this.workspace = bootstrap.workspace;
+      this.workspaceScope = bootstrap.workspaceScope;
       this.allowErrors = options.allowErrors ?? true;
       this.parallel = options.parallel ?? false;
-      this.resolveOptions = { workspace: bootstrap.workspace };
+      this.resolveOptions = {
+        workspace: bootstrap.workspace,
+        workspaceScope: bootstrap.workspaceScope,
+      };
       this.config = bootstrap.config;
       this.parsedProjects = bootstrap.projects;
       this.activeProjects = bootstrap.projects.filter((project) => project.ownedFiles.length > 0);
@@ -122,13 +127,15 @@ export class TsReactIndexer {
     this.tsconfigPath = resolved.primaryTsconfigPath;
     this.tsconfigPaths = resolved.tsconfigPaths;
     this.workspace = resolved.workspace;
+    this.workspaceScope = resolved.workspaceScope;
     this.allowErrors = options.allowErrors ?? resolved.workspace;
     this.parallel = options.parallel ?? true;
     this.resolveOptions = {
       tsconfig: options.tsconfig,
       workspace: options.workspace,
+      workspaceScope: options.workspaceScope,
     };
-    this.config = resolved.config;
+    this.config = { ...resolved.config, workspaceScope: resolved.workspaceScope };
     this.projectCache = options.projectCache ?? null;
     this.cacheHasher = new ProjectCacheHasher(
       this.root,
@@ -186,6 +193,7 @@ export class TsReactIndexer {
       tsconfigPath: this.tsconfigPath,
       tsconfigPaths: this.tsconfigPaths,
       workspace: this.workspace,
+      workspaceScope: this.workspaceScope,
       config: this.config,
       projects: this.activeProjects,
       packageEntrypoints: this.packageEntrypoints,
@@ -287,9 +295,11 @@ export class TsReactIndexer {
         const resolved = resolveProject(this.root, this.resolveOptions);
         this.tsconfigPath = resolved.primaryTsconfigPath;
         this.tsconfigPaths = resolved.tsconfigPaths;
-        this.config = resolved.config;
+        this.workspaceScope = resolved.workspaceScope;
+        this.config = { ...resolved.config, workspaceScope: resolved.workspaceScope };
       } catch {
-        this.config = loadConfig(this.root);
+        const config = loadConfig(this.root);
+        this.config = { ...config, workspaceScope: this.workspaceScope };
       }
       this.dependencyIndex = null;
       this.projectEntryCache.clear();
@@ -467,7 +477,8 @@ export class TsReactIndexer {
         files,
         fileImports,
         moduleCycles,
-        moduleSet
+        moduleSet,
+        this.workspaceScope
       ),
     };
 
