@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DEFAULT_EXCLUDES, matchesAny } from "../../util/glob.js";
-import { toPosix } from "../../util/paths.js";
+import { createWorkspaceConfigFilter, toPosix } from "../../util/paths.js";
 import { GitDiffError } from "./errors.js";
 import { git } from "./git.js";
 
@@ -112,19 +111,27 @@ export function assertTrackedConfigsDiscovered(
   worktreeRoot: string,
   baseTarget: string,
   tsconfigPaths: string[],
-  options: { workspace?: boolean; exclude?: readonly string[] } = {}
+  options: {
+    workspace?: boolean;
+    exclude?: readonly string[];
+    includeTestConfigs?: boolean;
+    workspaceScope?: boolean;
+  } = {}
 ): void {
   if (!options.workspace) return;
-  const discovered = new Set(tsconfigPaths);
-  const exclusions = [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])];
+  const discovered = new Set(tsconfigPaths.map((file) => toPosix(file)));
+  const isScopedConfig = createWorkspaceConfigFilter(baseTarget, {
+    includeTestConfigs: options.includeTestConfigs,
+    exclude: options.exclude,
+    workspaceScope: options.workspaceScope,
+  });
   const missing: string[] = [];
   for (const file of git(worktreeRoot, ["ls-files"]).split("\n")) {
-    if (!file || !path.basename(file).startsWith("tsconfig") || !file.endsWith(".json")) continue;
+    if (!file) continue;
     const absolute = path.join(worktreeRoot, file);
+    if (!isScopedConfig(absolute)) continue;
     const relative = path.relative(baseTarget, absolute);
-    if (relative.startsWith("..") || path.isAbsolute(relative)) continue;
     const posix = toPosix(relative);
-    if (matchesAny(exclusions, posix)) continue;
     if (!discovered.has(posix)) missing.push(posix);
   }
   if (missing.length > 0) {

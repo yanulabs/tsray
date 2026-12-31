@@ -86,23 +86,33 @@ export function pushGlobalTokens(
 export function collectModuleTargets(
   expression: ts.Expression,
   moduleImports: Map<string, string>,
-  targets: Set<string>
+  targets: Set<string>,
+  namedModuleImports?: ReadonlyMap<
+    string,
+    { targetCssFile: string; className: string }
+  >
 ): void {
   const current = unwrap(expression);
   if (ts.isIdentifier(current)) {
-    const target = moduleImports.get(current.text);
+    const target =
+      moduleImports.get(current.text) ??
+      namedModuleImports?.get(current.text)?.targetCssFile;
     if (target) targets.add(target);
     return;
   }
   if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
     const base = unwrap(current.expression);
     if (ts.isIdentifier(base)) {
-      const target = moduleImports.get(base.text);
+      const target =
+        moduleImports.get(base.text) ??
+        namedModuleImports?.get(base.text)?.targetCssFile;
       if (target) targets.add(target);
     }
   }
   ts.forEachChild(current, (child) => {
-    if (ts.isExpression(child)) collectModuleTargets(child, moduleImports, targets);
+    if (ts.isExpression(child)) {
+      collectModuleTargets(child, moduleImports, targets, namedModuleImports);
+    }
   });
 }
 
@@ -116,7 +126,12 @@ export function pushDynamicPattern(
   const normalized = pattern.replace(/\*+/g, "*");
   const targets = new Set<string>();
   for (const expression of expressions) {
-    collectModuleTargets(expression, context.moduleImports, targets);
+    collectModuleTargets(
+      expression,
+      context.moduleImports,
+      targets,
+      context.namedModuleImports
+    );
   }
   if (targets.size === 0) {
     context.bindings.push({

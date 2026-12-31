@@ -69,42 +69,45 @@ export function containsJsx(node: ts.Node): boolean {
 }
 
 export function extractDoc(node: ts.Node, sourceFile: ts.SourceFile): string {
-  const raw = sourceFile.text.slice(node.getFullStart(), node.getStart(sourceFile));
-  const match = /\/\*\*([\s\S]*?)\*\//.exec(raw);
-  if (!match) return "";
-  return match[1]!
+  const ranges = ts.getLeadingCommentRanges(sourceFile.text, node.getFullStart()) ?? [];
+  let docRange: ts.CommentRange | undefined;
+  for (let index = ranges.length - 1; index >= 0; index--) {
+    const range = ranges[index]!;
+    if (range.kind !== ts.SyntaxKind.MultiLineCommentTrivia) continue;
+    const comment = sourceFile.text.slice(range.pos, range.end);
+    if (!comment.startsWith("/**") || comment.startsWith("/**/")) continue;
+    docRange = range;
+    break;
+  }
+  if (!docRange) return "";
+  return sourceFile.text
+    .slice(docRange.pos + 3, docRange.end - 2)
     .split("\n")
     .map((line) => line.replace(/^\s*\*\s?/, "").trimEnd())
     .join("\n")
     .trim();
 }
 
-export function isExportedNode(node: ts.Node): boolean {
+export function hasNodeModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
   const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  if (modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)) return true;
-  if (ts.isVariableDeclaration(node) && node.parent && ts.isVariableDeclarationList(node.parent)) {
-    const statement = node.parent.parent;
-    if (statement && ts.canHaveModifiers(statement)) {
-      return Boolean(
-        ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-      );
-    }
-  }
-  return false;
-}
-
-export function isDefaultExportNode(node: ts.Node): boolean {
-  const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-  if (modifiers?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)) return true;
+  if (modifiers?.some((modifier) => modifier.kind === kind)) return true;
   if (ts.isVariableDeclaration(node) && node.parent && ts.isVariableDeclarationList(node.parent)) {
     const statement = node.parent.parent;
     return Boolean(
       statement &&
         ts.canHaveModifiers(statement) &&
-        ts.getModifiers(statement)?.some((modifier) => modifier.kind === ts.SyntaxKind.DefaultKeyword)
+        ts.getModifiers(statement)?.some((modifier) => modifier.kind === kind)
     );
   }
   return false;
+}
+
+export function isExportedNode(node: ts.Node): boolean {
+  return hasNodeModifier(node, ts.SyntaxKind.ExportKeyword);
+}
+
+export function isDefaultExportNode(node: ts.Node): boolean {
+  return hasNodeModifier(node, ts.SyntaxKind.DefaultKeyword);
 }
 
 export function isGeneratedSource(sourceFile: ts.SourceFile): boolean {

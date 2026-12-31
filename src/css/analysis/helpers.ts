@@ -1,5 +1,5 @@
 import * as csstree from "css-tree";
-import type { Atrule, CssNode, Declaration, Rule, Selector } from "css-tree";
+import type { Atrule, CssNode, Declaration, Rule, Selector, SelectorList } from "css-tree";
 import type { CssDiagnostic } from "../types.js";
 
 export interface WalkContext {
@@ -67,18 +67,30 @@ export function isTailwindStylesheet(ast: CssNode): boolean {
   return found;
 }
 
+function selectorsOf(list: SelectorList): string[] {
+  const result: string[] = [];
+  for (const child of list.children) {
+    if (child.type === "Selector") result.push(csstree.generate(child).trim());
+  }
+  return result;
+}
+
 export function selectorNodes(prelude: Rule["prelude"] | Atrule["prelude"] | null): string[] {
   if (!prelude) return [];
+  const list =
+    prelude.type === "SelectorList"
+      ? prelude
+      : prelude.type === "AtrulePrelude"
+        ? [...prelude.children].find(
+            (child): child is SelectorList => child.type === "SelectorList"
+          )
+        : undefined;
+  if (list) return selectorsOf(list);
   const text = preludeText(prelude);
   if (!text) return [];
   try {
-    const list = csstree.parse(text, { context: "selectorList" });
-    if (list.type !== "SelectorList") return [];
-    const result: string[] = [];
-    for (const child of list.children) {
-      if (child.type === "Selector") result.push(csstree.generate(child).trim());
-    }
-    return result;
+    const parsed = csstree.parse(text, { context: "selectorList" });
+    return parsed.type === "SelectorList" ? selectorsOf(parsed) : [];
   } catch {
     return [];
   }

@@ -1,6 +1,6 @@
 import path from "node:path";
 import { hasMatchingClass } from "./class-names.js";
-import { relativePosix } from "./paths.js";
+import { normalizeCssFilePath, relativePosix, resolveCssFilePath } from "./paths.js";
 import type {
   CssBindingRecord,
   CssDiagnostic,
@@ -44,7 +44,7 @@ export function validateCssBindings(
 
   for (const binding of input.bindings) {
     if (!binding.targetCssFile) continue;
-    const file = relativePosix(input.root, binding.targetCssFile);
+    const file = normalizeCssFilePath(binding.targetCssFile, input.root);
     if (binding.resolutionKind === "dynamic-unresolved") {
       dynamicFiles.add(file);
       continue;
@@ -65,9 +65,15 @@ export function validateCssBindings(
     if (!binding.targetCssFile || binding.resolutionKind === "dynamic-unresolved") {
       continue;
     }
-    if (!input.analyzedFiles.has(path.resolve(binding.targetCssFile))) continue;
+    if (
+      !input.analyzedFiles.has(
+        resolveCssFilePath(binding.targetCssFile, input.root)
+      )
+    ) {
+      continue;
+    }
 
-    const file = relativePosix(input.root, binding.targetCssFile);
+    const file = normalizeCssFilePath(binding.targetCssFile, input.root);
     const classes = defined.get(file);
     if (classes && hasMatchingClass(classes, binding.className)) continue;
 

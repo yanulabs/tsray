@@ -57,6 +57,46 @@ function normalizeRoot(input: string): string {
   return fs.realpathSync(dir);
 }
 
+const WORKSPACE_SCOPE_OFF = new Set(["off", "false", "0", "no"]);
+const WORKSPACE_SCOPE_ON = new Set(["on", "true", "1", "yes"]);
+
+function parseWorkspaceScopeConfig(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (WORKSPACE_SCOPE_OFF.has(normalized)) return false;
+    if (WORKSPACE_SCOPE_ON.has(normalized)) return true;
+  }
+  return true;
+}
+
+/** Parses TSRAY_WORKSPACE_SCOPE; undefined/empty means "not specified". */
+export function parseWorkspaceScopeEnv(
+  value: string | undefined = process.env.TSRAY_WORKSPACE_SCOPE
+): boolean | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (WORKSPACE_SCOPE_OFF.has(normalized)) return false;
+  if (WORKSPACE_SCOPE_ON.has(normalized)) return true;
+  throw new Error(`Invalid TSRAY_WORKSPACE_SCOPE: ${value} (expected on or off)`);
+}
+
+/**
+ * Resolves workspace scoping with precedence: explicit CLI option > env
+ * (TSRAY_WORKSPACE_SCOPE) > tsray config file > default (scoped).
+ */
+export function resolveWorkspaceScope(
+  option: boolean | undefined,
+  config: Pick<TsrayConfig, "workspaceScope">,
+  environment: string | undefined = process.env.TSRAY_WORKSPACE_SCOPE
+): boolean {
+  if (option !== undefined) return option;
+  const fromEnv = parseWorkspaceScopeEnv(environment);
+  if (fromEnv !== undefined) return fromEnv;
+  return config.workspaceScope !== false;
+}
+
 export function loadConfig(root: string): TsrayConfig {
   const candidates = [
     path.join(root, "tsray.json"),
@@ -88,6 +128,7 @@ export function loadConfig(root: string): TsrayConfig {
     exclude: stringArray(raw.exclude),
     projects: stringArray(raw.projects),
     includeTestConfigs: typeof raw.includeTestConfigs === "boolean" ? raw.includeTestConfigs : true,
+    workspaceScope: parseWorkspaceScopeConfig(raw.workspaceScope),
     projectId: typeof raw.projectId === "string" && raw.projectId.trim() ? raw.projectId.trim() : undefined,
     summaries: {
       promptVersion:
@@ -147,6 +188,13 @@ const SIBLING_TEST_TSCONFIGS = [
 export function isTestTsconfigPath(configPath: string): boolean {
   const base = path.basename(configPath).toLowerCase();
   return /^tsconfig\.(?:test|spec|vitest|jest)\.json$/.test(base);
+}
+
+export interface WorkspaceConfigFilterOptions {
+  includeTestConfigs?: boolean;
+  exclude?: readonly string[];
+  /** Apply workspace package ownership rules. Defaults to true. */
+  workspaceScope?: boolean;
 }
 
 function discoverSiblingTestConfigs(primaryTsconfigPath: string): string[] {
@@ -230,7 +278,43 @@ function isWorkspaceOwnedConfig(
   }
 }
 
-function discoverWorkspaceConfigs(root: string): string[] {
+/**
+ * Shared tsconfig visibility filter for workspace discovery and diff
+ * validation: applies config excludes, test-config opt-out, and workspace
+ * package ownership rules consistently.
+ */
+export function createWorkspaceConfigFilter(
+  root: string,
+  options: WorkspaceConfigFilterOptions = {}
+): (file: string) => boolean {
+  const rootAbs = path.resolve(root);
+  const patterns = readWorkspacePatterns(rootAbs);
+  const belongsToPackage =
+    patterns && patterns.length > 0 ? workspacePackageMatcher(patterns) : null;
+  const includeTestConfigs = options.includeTestConfigs !== false;
+  const workspaceScope = options.workspaceScope !== false;
+  const exclusions = [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])];
+  return (file: string): boolean => {
+    const absolute = path.resolve(rootAbs, file);
+    const basename = path.basename(absolute);
+    if (!/^tsconfig(?:\..+)?\.json$/.test(basename)) return false;
+    const relative = path.relative(rootAbs, absolute);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return false;
+    const posix = toPosix(relative);
+    if (matchesAny(exclusions, posix)) return false;
+    if (!includeTestConfigs && isTestTsconfigPath(absolute)) return false;
+    if (workspaceScope && belongsToPackage && !isWorkspaceOwnedConfig(rootAbs, absolute, belongsToPackage)) {
+      return false;
+    }
+    return true;
+  };
+}
+
+function discoverWorkspaceConfigs(
+  root: string,
+  config: TsrayConfig,
+  workspaceScope: boolean
+): string[] {
   const results = ts.sys.readDirectory(
     root,
     [".json"],
@@ -238,11 +322,14 @@ function discoverWorkspaceConfigs(root: string): string[] {
     ["**/tsconfig.json", "**/tsconfig.*.json"],
     12
   );
-  const configs = results.filter((file) => path.basename(file).startsWith("tsconfig"));
-  const patterns = readWorkspacePatterns(root);
-  if (!patterns || patterns.length === 0) return configs;
-  const belongsToPackage = workspacePackageMatcher(patterns);
-  return configs.filter((file) => isWorkspaceOwnedConfig(root, file, belongsToPackage));
+  const isWorkspaceConfig = createWorkspaceConfigFilter(root, {
+    includeTestConfigs: config.includeTestConfigs,
+    exclude: config.exclude,
+    workspaceScope,
+  });
+  return results
+    .map((file) => path.resolve(file))
+    .filter((file) => isWorkspaceConfig(file));
 }
 
 /**
@@ -251,7 +338,7 @@ function discoverWorkspaceConfigs(root: string): string[] {
  */
 export function resolveProject(
   inputPath: string,
-  options: { tsconfig?: string; workspace?: boolean } = {}
+  options: { tsconfig?: string; workspace?: boolean; workspaceScope?: boolean } = {}
 ): ResolvedProject {
   const start = normalizeRoot(inputPath);
 
@@ -285,20 +372,26 @@ export function resolveProject(
   }
 
   const config = loadConfig(root);
+  const workspaceScope = resolveWorkspaceScope(options.workspaceScope, config);
   const configSet = new Set<string>();
+  const seenReferences = new Set<string>();
+  const addConfig = (configPath: string): void => {
+    configSet.add(path.resolve(configPath));
+  };
+  const addReferences = (configPath: string): void => {
+    for (const reference of configReferences(configPath, seenReferences)) {
+      addConfig(reference);
+    }
+  };
 
-  if (primaryTsconfigPath) configSet.add(primaryTsconfigPath);
+  if (primaryTsconfigPath) addConfig(primaryTsconfigPath);
 
   if (primaryTsconfigPath) {
-    for (const reference of configReferences(primaryTsconfigPath, new Set())) {
-      configSet.add(reference);
-    }
+    addReferences(primaryTsconfigPath);
     if (!options.tsconfig && config.includeTestConfigs) {
       for (const sibling of discoverSiblingTestConfigs(primaryTsconfigPath)) {
-        configSet.add(sibling);
-        for (const reference of configReferences(sibling, new Set())) {
-          configSet.add(reference);
-        }
+        addConfig(sibling);
+        addReferences(sibling);
       }
     }
   }
@@ -306,17 +399,15 @@ export function resolveProject(
   for (const extraProject of config.projects) {
     const resolved = resolveReferencedTsconfig(path.resolve(root, extraProject));
     if (!resolved) continue;
-    configSet.add(resolved);
-    for (const reference of configReferences(resolved, new Set())) {
-      configSet.add(reference);
-    }
+    addConfig(resolved);
+    addReferences(resolved);
   }
 
   if (!primaryTsconfigPath || options.workspace || isWorkspaceRoot(root)) {
-    for (const discovered of discoverWorkspaceConfigs(root)) {
+    for (const discovered of discoverWorkspaceConfigs(root, config, workspaceScope)) {
       // Prefer leaf project configs. Solution roots are followed through references.
-      configSet.add(discovered);
-      for (const reference of configReferences(discovered, new Set())) configSet.add(reference);
+      addConfig(discovered);
+      addReferences(discovered);
     }
   }
 
@@ -333,6 +424,7 @@ export function resolveProject(
     tsconfigPaths,
     primaryTsconfigPath: primary,
     workspace: Boolean(options.workspace) || isWorkspaceRoot(root),
+    workspaceScope,
     config,
   };
 }
@@ -395,11 +487,8 @@ export function readPackageEntrypoints(root: string): string[] {
     const declarationStripped = relative.replace(/\.d\.(mts|cts|ts)$/, "");
     const withoutExtension = declarationStripped.replace(/\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$/, "");
     const extensionPattern = `${withoutExtension}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`;
-    const candidatesToCheck = [relative, extensionPattern];
-    for (const candidateToCheck of candidatesToCheck) {
-      if (!candidateToCheck.includes("*") && fs.existsSync(path.join(root, candidateToCheck))) {
-        patterns.add(toPosix(candidateToCheck));
-      }
+    if (fs.existsSync(path.join(root, relative))) {
+      patterns.add(toPosix(relative));
     }
     patterns.add(extensionPattern);
   };

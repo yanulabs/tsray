@@ -33,7 +33,10 @@ function findRequireCssImports(
       ts.isIdentifier(node.name) &&
       node.initializer
     ) {
-      const initializer = unwrap(node.initializer);
+      let initializer = unwrap(node.initializer);
+      while (ts.isAwaitExpression(initializer)) {
+        initializer = unwrap(initializer.expression);
+      }
       if (ts.isCallExpression(initializer) && initializer.arguments.length === 1) {
         const callee = unwrap(initializer.expression);
         const isRequire = ts.isIdentifier(callee) && callee.text === "require";
@@ -51,7 +54,10 @@ function findRequireCssImports(
             context.project
           );
           if (resolved) {
-            context.moduleImports.set(node.name.text, resolved);
+            context.moduleImports.set(
+              node.name.text,
+              relativePosix(context.root, resolved)
+            );
             addCssFile(resolved);
           }
         }
@@ -74,6 +80,10 @@ function extractBindingsFromFile(
   const tsFile = path.resolve(sourceFile.fileName);
   const tsRelative = relativePosix(root, tsFile);
   const moduleImports = new Map<string, string>();
+  const namedModuleImports = new Map<
+    string,
+    { targetCssFile: string; className: string }
+  >();
   const bindings: CssBindingRecord[] = [];
 
   for (const statement of sourceFile.statements) {
@@ -102,16 +112,25 @@ function extractBindingsFromFile(
       continue;
     }
     cssFiles.add(resolved);
+    const targetCssFile = relativePosix(root, resolved);
 
     const clause = statement.importClause;
     if (!clause) continue;
-    if (clause.name) moduleImports.set(clause.name.text, resolved);
+    if (clause.name) moduleImports.set(clause.name.text, targetCssFile);
     if (clause.namedBindings) {
       if (ts.isNamespaceImport(clause.namedBindings)) {
-        moduleImports.set(clause.namedBindings.name.text, resolved);
+        moduleImports.set(clause.namedBindings.name.text, targetCssFile);
       } else {
         for (const element of clause.namedBindings.elements) {
-          moduleImports.set(element.name.text, resolved);
+          const exported = element.propertyName?.text ?? element.name.text;
+          if (exported === "default") {
+            moduleImports.set(element.name.text, targetCssFile);
+          } else {
+            namedModuleImports.set(element.name.text, {
+              targetCssFile,
+              className: exported,
+            });
+          }
         }
       }
     }
@@ -124,6 +143,7 @@ function extractBindingsFromFile(
     tsFile: tsRelative,
     project,
     moduleImports,
+    namedModuleImports,
     bindings,
     resolvingVariables: new Set<ts.Node>(),
   };
@@ -164,7 +184,7 @@ function extractBindingsFromFile(
       if ((isClassNameProp || isClassNamesProp) && node.initializer) {
         const line = lineOf(sourceFile, node);
         if (ts.isJsxExpression(node.initializer) && node.initializer.expression) {
-          const expression = node.initializer.expression;
+          const expression = unwrap(node.initializer.expression);
           if (isClassNamesProp && ts.isObjectLiteralExpression(expression)) {
             for (const property of expression.properties) {
               if (ts.isPropertyAssignment(property)) {

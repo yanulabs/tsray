@@ -34,7 +34,7 @@ function childrenOf(node: CssNode): CssNode[] {
 }
 
 /** Parse a CSS Modules `:global(...)` / `:local(...)` argument as a selector list. */
-function parsePseudoArgument(node: {
+export function parsePseudoArgument(node: {
   type: "PseudoClassSelector" | "PseudoElementSelector";
   children: csstree.List<CssNode> | null;
 }): SelectorList | null {
@@ -84,8 +84,16 @@ function specificityOfNodes(nodes: readonly CssNode[]): CssSpecificity {
         break;
       case "PseudoElementSelector": {
         result = addSpecificity(result, { id: 0, class: 0, type: 1 });
-        const argument = parsePseudoArgument(node);
-        if (argument) result = addSpecificity(result, specificityOfSelectorList(argument));
+        const name = node.name.toLowerCase();
+        // Only pseudo-elements whose argument is itself a selector contribute
+        // extra specificity. idents such as ::part(btn) and
+        // ::view-transition-old(root) stay at a single pseudo-element.
+        if (name === "slotted" || name === "cue") {
+          const argument = parsePseudoArgument(node);
+          if (argument) {
+            result = addSpecificity(result, specificityOfSelectorList(argument));
+          }
+        }
         break;
       }
       case "PseudoClassSelector": {
@@ -231,10 +239,7 @@ function visitSelectorList(
  */
 export function extractClasses(selector: Selector, inModule: boolean): CssClassBinding[] {
   const out: CssClassBinding[] = [];
-  const list = csstree.parse(csstree.generate(selector), {
-    context: "selectorList",
-  }) as SelectorList;
-  visitSelectorList(list, inModule, out);
+  visitSelector(selector, inModule, out);
 
   // Deduplicate repeated class names while preserving selector order.
   const seen = new Set<string>();

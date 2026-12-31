@@ -8,7 +8,7 @@ export type SkillAction = "install" | "uninstall" | "status";
 export interface SkillChange {
   source: string | null;
   destination: string;
-  result: "installed" | "removed" | "not_installed" | "skipped_source";
+  result: "installed" | "removed" | "not_installed" | "skipped_source" | "broken_symlink";
   mode: SkillMode;
   dryRun: boolean;
 }
@@ -66,6 +66,17 @@ function canonicalDestination(destination: string): string {
   }
 }
 
+function resolveSource(source: string | null): string | null {
+  if (!source) return null;
+  try {
+    return fs.realpathSync(source);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw new ConfigError(`${source}: ${String(error)}`);
+  }
+}
+
 export function applySkill(
   action: SkillAction,
   destination: string,
@@ -76,14 +87,17 @@ export function applySkill(
     throw new ConfigError(`invalid skill mode ${JSON.stringify(mode)} (use copy or link)`);
   }
   const source = options.source === undefined ? findSkillSource(path.basename(destination)) : options.source;
-  const resolvedSource = source ? fs.realpathSync(source) : null;
+  const resolvedSource = resolveSource(source);
   const resolvedDestination = canonicalDestination(destination);
 
   if (action === "status") {
+    const status = skillStatus(resolvedDestination);
+    const result =
+      status === "missing" ? "not_installed" : status === "broken_symlink" ? "broken_symlink" : "installed";
     return {
       source: resolvedSource,
       destination: resolvedDestination,
-      result: skillStatus(resolvedDestination) === "missing" ? "not_installed" : "installed",
+      result,
       mode,
       dryRun: false,
     };

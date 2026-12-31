@@ -48,7 +48,9 @@ tsray diff main /path/to/react-app --fail-on cycles,breaking_api,untested_hotspo
 
 `[path]` defaults to `.`, resolved upward to the nearest `tsconfig.json` (a file path inside
 the project works too). Use `--workspace` for the workspace root or `--tsconfig <path>` for a
-specific project.
+specific project. Workspace discovery includes only packages declared by
+`pnpm-workspace.yaml`/`package.json#workspaces` by default; pass `--all-configs` (or set
+`TSRAY_WORKSPACE_SCOPE=off` or `"workspaceScope": false`) to discover every tsconfig.
 
 ## CLI
 
@@ -155,6 +157,7 @@ workers, and package exports by default); add your own:
   "projectId": "acme-web",
   "entrypoints": ["src/features/**/register.ts"],
   "exclude": ["**/legacy/**"],
+  "workspaceScope": false,
   "runner": {
     "test": "npm run test -- --run",
     "typecheck": "npm run typecheck",
@@ -173,6 +176,7 @@ eslint/biome).
 | `TSRAY_PROMPT_VERSION` | Summary prompt version (default `v1`) |
 | `TSRAY_PORT` / `TSRAY_PORT_RANGE` / `TSRAY_HOST` / `TSRAY_STRICT_PORT` / `TSRAY_PORT_FILE` | `serve` bind settings |
 | `TSRAY_ALLOW_ERRORS` | Update despite production type errors |
+| `TSRAY_WORKSPACE_SCOPE` | `off`/`false` disables workspace package scoping (`on`/`true` forces it; default scoped) |
 | `TSRAY_WORKERS` | Worker count for full multi-project indexes |
 | `TSRAY_LOG_LEVEL` | `off` \| `error` \| `info` |
 | `TSRAY_DEBUG` | Stack traces from CLI failures |
