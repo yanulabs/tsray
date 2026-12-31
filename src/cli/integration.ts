@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import {
@@ -9,6 +10,7 @@ import {
   validateServerName,
   MCP_TARGETS,
   type ConfigAction,
+  type ConfigFormat,
   type ConfigLocation,
   type McpCommand,
   type McpTarget,
@@ -65,6 +67,23 @@ export interface SkillIntegrationOptions extends ClientPathOptions {
   interactive: boolean;
 }
 
+function resolveConfigLocation(
+  file: string,
+  options: ClientPathOptions & { format?: string },
+  hintedFormat?: ConfigFormat | null
+): ConfigLocation {
+  const format = options.format
+    ? validateFormat(options.format)
+    : hintedFormat ?? inferConfigFormat(file);
+  // A workspace Antigravity config (<root>/.agents/mcp_config.json) is
+  // pinned to its project root; global configs are left unpinned.
+  const pinnedCwd =
+    format === "antigravity" && path.basename(path.dirname(file)) === ".agents"
+      ? path.dirname(path.dirname(file))
+      : undefined;
+  return { format, path: file, ...(pinnedCwd ? { cwd: pinnedCwd } : {}) };
+}
+
 export async function runMcpIntegration(options: McpIntegrationOptions): Promise<number> {
   validateServerName(options.name);
   if (options.scope !== "global" && options.scope !== "project") {
@@ -88,16 +107,7 @@ export async function runMcpIntegration(options: McpIntegrationOptions): Promise
   if (options.configPath) {
     const file = path.resolve(expandHome(options.configPath, options));
     const hintedTarget = options.targets.length === 1 ? targetFromToken(options.targets[0]!) : null;
-    const format = options.format
-      ? validateFormat(options.format)
-      : hintedTarget ?? inferConfigFormat(file);
-    // A workspace Antigravity config (<root>/.agents/mcp_config.json) is
-    // pinned to its project root; global configs are left unpinned.
-    const pinnedCwd =
-      format === "antigravity" && path.basename(path.dirname(file)) === ".agents"
-        ? path.dirname(path.dirname(file))
-        : undefined;
-    selected = [{ format, path: file, ...(pinnedCwd ? { cwd: pinnedCwd } : {}) }];
+    selected = [resolveConfigLocation(file, options, hintedTarget)];
   } else {
     const selection = await selectTargets({
       action: options.action,
@@ -108,6 +118,7 @@ export async function runMcpIntegration(options: McpIntegrationOptions): Promise
       yes: options.yes,
       kind: "mcp",
       locations,
+      options,
     });
     selected = selection.locations;
   }
@@ -149,19 +160,21 @@ export async function runMcpIntegration(options: McpIntegrationOptions): Promise
         changed: change.changed,
         ...(options.dryRun ? { after: change.after } : {}),
       });
-      if (options.action === "install") {
-        const argsDisplay = command.args.join(" ");
-        process.stdout.write(
-          `${options.dryRun ? "would configure" : "configured"} MCP server ${JSON.stringify(options.name)} -> ${command.command} ${argsDisplay} in ${displayPath(change.path, options)}\n`
-        );
-      } else if (change.result === "removed") {
-        process.stdout.write(
-          `${options.dryRun ? "would remove" : "removed"} MCP server ${JSON.stringify(options.name)} from ${displayPath(change.path, options)}\n`
-        );
-      } else {
-        process.stdout.write(
-          `not configured: ${JSON.stringify(options.name)} in ${displayPath(change.path, options)}\n`
-        );
+      if (!options.dryRun) {
+        if (options.action === "install") {
+          const argsDisplay = command.args.join(" ");
+          process.stdout.write(
+            `configured MCP server ${JSON.stringify(options.name)} -> ${command.command} ${argsDisplay} in ${displayPath(change.path, options)}\n`
+          );
+        } else if (change.result === "removed") {
+          process.stdout.write(
+            `removed MCP server ${JSON.stringify(options.name)} from ${displayPath(change.path, options)}\n`
+          );
+        } else {
+          process.stdout.write(
+            `not configured: ${JSON.stringify(options.name)} in ${displayPath(change.path, options)}\n`
+          );
+        }
       }
     } catch (error) {
       failures++;
@@ -181,7 +194,7 @@ export async function runMcpIntegration(options: McpIntegrationOptions): Promise
   }
 
   if (options.action === "status") return failures === 0 ? 0 : 1;
-  return options.action === "install" && failures > 0 ? 1 : 0;
+  return failures > 0 ? 1 : 0;
 }
 
 export async function runSkillIntegration(options: SkillIntegrationOptions): Promise<number> {
@@ -213,6 +226,7 @@ export async function runSkillIntegration(options: SkillIntegrationOptions): Pro
       interactive: options.interactive && !options.yes,
       yes: options.yes,
       kind: "skill",
+      options,
     });
     destinations = selection.targets.map((target) => {
       const base = bases.get(target as SkillTarget);
@@ -236,21 +250,23 @@ export async function runSkillIntegration(options: SkillIntegrationOptions): Pro
         source: change.source ? displayPath(change.source, options) : null,
       });
       if (options.action === "status") {
-        if (change.result === "not_installed") failures++;
+        if (change.result !== "installed") failures++;
         continue;
       }
-      if (change.result === "installed") {
-        process.stdout.write(
-          `${options.dryRun ? "would install" : "installed"} skill ${JSON.stringify(options.name)} (${change.mode}): ${displayPath(change.destination, options)}\n`
-        );
-      } else if (change.result === "removed") {
-        process.stdout.write(
-          `${options.dryRun ? "would remove" : "removed"} skill ${JSON.stringify(options.name)}: ${displayPath(change.destination, options)}\n`
-        );
-      } else if (change.result === "skipped_source") {
-        process.stdout.write(`skipped ${displayPath(change.destination, options)} (source directory)\n`);
-      } else {
-        process.stdout.write(`not installed: ${displayPath(change.destination, options)}\n`);
+      if (!options.dryRun) {
+        if (change.result === "installed") {
+          process.stdout.write(
+            `installed skill ${JSON.stringify(options.name)} (${change.mode}): ${displayPath(change.destination, options)}\n`
+          );
+        } else if (change.result === "removed") {
+          process.stdout.write(
+            `removed skill ${JSON.stringify(options.name)}: ${displayPath(change.destination, options)}\n`
+          );
+        } else if (change.result === "skipped_source") {
+          process.stdout.write(`skipped ${displayPath(change.destination, options)} (source directory)\n`);
+        } else {
+          process.stdout.write(`not installed: ${displayPath(change.destination, options)}\n`);
+        }
       }
     } catch (error) {
       failures++;
@@ -262,7 +278,7 @@ export async function runSkillIntegration(options: SkillIntegrationOptions): Pro
     process.stdout.write(`${JSON.stringify(changes, null, 2)}\n`);
   }
   if (options.action === "status") return failures === 0 ? 0 : 1;
-  return options.action === "install" && failures > 0 ? 1 : 0;
+  return failures > 0 ? 1 : 0;
 }
 
 function resolveMcpCommand(options: McpIntegrationOptions): McpCommand {
@@ -291,6 +307,7 @@ async function selectTargets(context: {
   yes: boolean;
   kind: "mcp" | "skill";
   locations?: ConfigLocation[];
+  options?: ClientPathOptions & { format?: string };
 }): Promise<{ targets: string[]; locations: ConfigLocation[] }> {
   let raw = context.tokens.filter(Boolean);
   if (raw.length === 0) {
@@ -339,11 +356,12 @@ async function selectTargets(context: {
       continue;
     }
     if (isCustomPath(token)) {
+      const options = context.options ?? {};
       if (context.kind !== "mcp") {
-        targets.push(path.resolve(expandHome(token, { env: process.env })));
+        targets.push(path.resolve(expandHome(token, options)));
       } else {
-        const file = path.resolve(expandHome(token, { env: process.env }));
-        const location = { format: inferConfigFormat(file), path: file };
+        const file = path.resolve(expandHome(token, options));
+        const location = resolveConfigLocation(file, options);
         if (!seenPaths.has(location.path)) {
           seenPaths.add(location.path);
           locations.push(location);
@@ -378,6 +396,7 @@ async function promptSelection(context: {
   installed: string[];
   kind: "mcp" | "skill";
   locations?: ConfigLocation[];
+  options?: ClientPathOptions;
 }): Promise<string> {
   const candidates = context.kind === "mcp" ? MCP_TARGETS : SKILL_TARGETS;
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
@@ -387,7 +406,7 @@ async function promptSelection(context: {
     );
     candidates.forEach((target, index) => {
       const location = context.locations?.find((candidate) => candidate.target === target);
-      const pathText = location ? displayPath(location.path) : target;
+      const pathText = location ? displayPath(location.path, context.options) : target;
       const marks = [
         context.detected.includes(target) ? "detected" : "",
         context.installed.includes(target) ? "installed" : "",
@@ -408,8 +427,9 @@ async function promptSelection(context: {
   }
 }
 
-function expandHome(raw: string, options: ClientPathOptions): string {
-  const home = options.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
+function expandHome(raw: string, options: ClientPathOptions = {}): string {
+  const env = options.env ?? process.env;
+  const home = options.home ?? (env.HOME || env.USERPROFILE || os.homedir());
   if (raw === "~") return home;
   if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(home, raw.slice(2));
   return raw;
