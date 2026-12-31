@@ -10,12 +10,26 @@ export interface GlobalClassAuditInput {
 }
 
 function patternMatches(pattern: string, className: string): boolean {
-  const firstStar = pattern.indexOf("*");
-  if (firstStar === -1) return pattern === className;
-  const lastStar = pattern.lastIndexOf("*");
-  const prefix = pattern.slice(0, firstStar);
-  const suffix = pattern.slice(lastStar + 1);
-  return className.startsWith(prefix) && className.endsWith(suffix);
+  if (!pattern.includes("*")) return pattern === className;
+  const segments = pattern.split("*");
+  const first = segments[0]!;
+  if (!className.startsWith(first)) return false;
+  let position = first.length;
+  const lastIndex = segments.length - 1;
+  for (let index = 1; index < lastIndex; index++) {
+    const segment = segments[index]!;
+    if (!segment) continue;
+    const found = className.indexOf(segment, position);
+    if (found === -1) return false;
+    position = found + segment.length;
+  }
+  const suffix = segments[lastIndex]!;
+  if (!suffix) return true;
+  const suffixStart = className.length - suffix.length;
+  return (
+    suffixStart >= position &&
+    className.startsWith(suffix, suffixStart)
+  );
 }
 
 /**

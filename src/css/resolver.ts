@@ -67,15 +67,32 @@ function existingFile(file: string): string | null {
   }
 }
 
+function resolveConfigPath(
+  project: CssAnalysisProject,
+  value: string
+): string {
+  return path.isAbsolute(value)
+    ? path.resolve(value)
+    : path.resolve(path.dirname(project.tsconfigPath), value);
+}
+
 function resolveBaseDir(project: CssAnalysisProject): string {
   const options = project.compilerOptions as { pathsBasePath?: string; baseUrl?: string };
   if (typeof options.pathsBasePath === "string" && options.pathsBasePath) {
-    return path.resolve(options.pathsBasePath);
+    return resolveConfigPath(project, options.pathsBasePath);
   }
   if (typeof options.baseUrl === "string" && options.baseUrl) {
-    return path.resolve(options.baseUrl);
+    return resolveConfigPath(project, options.baseUrl);
   }
   return path.dirname(project.tsconfigPath);
+}
+
+function resolveConfiguredBaseUrl(project: CssAnalysisProject): string | null {
+  const options = project.compilerOptions as { baseUrl?: string };
+  if (typeof options.baseUrl === "string" && options.baseUrl) {
+    return resolveConfigPath(project, options.baseUrl);
+  }
+  return null;
 }
 
 /**
@@ -104,8 +121,10 @@ export function resolveCssSpecifier(
   };
 
   // TypeScript prefers the longest matching prefix in `paths`. Evaluate every
-  // matching pattern and keep the most specific successful candidate.
-  const candidates: Array<{ score: number; file: string }> = [];
+  // matching pattern and keep the most specific successful candidate, breaking
+  // equal-specificity ties by config target/array order rather than path name.
+  const candidates: Array<{ score: number; order: number; file: string }> = [];
+  let candidateOrder = 0;
   if (options.paths) {
     for (const [pattern, targets] of Object.entries(options.paths)) {
       const star = pattern.indexOf("*");
@@ -113,7 +132,13 @@ export function resolveCssSpecifier(
         if (pattern !== clean) continue;
         for (const target of targets) {
           const candidate = existingFile(path.resolve(baseDir, target));
-          if (candidate) candidates.push({ score: pattern.length, file: candidate });
+          if (candidate) {
+            candidates.push({
+              score: pattern.length,
+              order: candidateOrder++,
+              file: candidate,
+            });
+          }
         }
         continue;
       }
@@ -127,18 +152,27 @@ export function resolveCssSpecifier(
       for (const target of targets) {
         const replaced = target.replace("*", matched);
         const candidate = existingFile(path.resolve(baseDir, replaced));
-        if (candidate) candidates.push({ score: prefix.length + suffix.length, file: candidate });
+        if (candidate) {
+          candidates.push({
+            score: prefix.length + suffix.length,
+            order: candidateOrder++,
+            file: candidate,
+          });
+        }
       }
     }
   }
 
   if (candidates.length > 0) {
-    candidates.sort((a, b) => b.score - a.score || a.file.localeCompare(b.file));
+    candidates.sort((a, b) => b.score - a.score || a.order - b.order);
     return candidates[0]!.file;
   }
 
-  const baseUrlCandidate = existingFile(path.resolve(baseDir, clean));
-  if (baseUrlCandidate) return baseUrlCandidate;
+  const configuredBaseUrl = resolveConfiguredBaseUrl(project);
+  if (configuredBaseUrl) {
+    const baseUrlCandidate = existingFile(path.resolve(configuredBaseUrl, clean));
+    if (baseUrlCandidate) return baseUrlCandidate;
+  }
 
   try {
     const requireFromFile = createRequire(containingFile);

@@ -184,11 +184,13 @@ export async function runRuntimeCheck(
           ]);
 
           const documentElement = document.documentElement;
-          if (documentElement.scrollWidth > view.innerWidth + 1) {
+          const layoutViewportWidth =
+            documentElement.clientWidth || view.innerWidth;
+          if (documentElement.scrollWidth > layoutViewportWidth + 1) {
             push(
               "DOCUMENT_HORIZONTAL_OVERFLOW",
               "html",
-              `scrollWidth (${documentElement.scrollWidth}px) exceeds viewport (${view.innerWidth}px).`
+              `scrollWidth (${documentElement.scrollWidth}px) exceeds viewport (${layoutViewportWidth}px).`
             );
           }
 
