@@ -172,9 +172,13 @@ export function registerReactTools(context: ToolContext): void {
           implementations_truncated: implementationPage.truncated,
         };
       });
+      const implementationsTruncated = items.some(
+        (item) => item.implementations_truncated
+      );
       return jsonResult(
         {
           ...pageEnvelope(page),
+          truncated: page.truncated || implementationsTruncated,
           interfaces: items,
         },
         numberArg(args, "max_chars", 30_000)

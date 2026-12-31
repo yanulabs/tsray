@@ -56,6 +56,32 @@ async function withClient<T>(run: (context: TestContext) => Promise<T>): Promise
   return withClientAt(fixture, run);
 }
 
+function temporarySourceProject(source: string): string {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-tools-api-src-"));
+  cleanup.push(directory);
+  fs.mkdirSync(path.join(directory, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(directory, "package.json"),
+    JSON.stringify({ name: "source-fixture", private: true })
+  );
+  fs.writeFileSync(
+    path.join(directory, "tsconfig.json"),
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        strict: true,
+        skipLibCheck: true,
+        noEmit: true,
+      },
+      include: ["src"],
+    })
+  );
+  fs.writeFileSync(path.join(directory, "src", "index.ts"), source);
+  return directory;
+}
+
 function temporaryWorkspace(projectPath: string): string {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-tools-api-"));
   cleanup.push(directory);
@@ -271,6 +297,65 @@ describe("MCP tool API regressions", () => {
         returned: 0,
         truncated: false,
         items: [],
+      });
+    });
+  }, 60_000);
+
+  it("marks find_implementations as truncated when any implementation page is truncated", async () => {
+    const root = temporarySourceProject(
+      [
+        "export interface Shape {",
+        "  area(): number;",
+        "}",
+        "export class Square implements Shape {",
+        "  area(): number {",
+        "    return 1;",
+        "  }",
+        "}",
+        "export class Circle implements Shape {",
+        "  area(): number {",
+        "    return 2;",
+        "  }",
+        "}",
+      ].join("\n")
+    );
+    await withClientAt(root, async ({ client }) => {
+      const first = await callJson<{
+        total: number;
+        offset: number;
+        limit: number;
+        next_offset: number | null;
+        truncated: boolean;
+        interfaces: Array<{
+          name: string;
+          total_implementations: number;
+          implementations_truncated: boolean;
+          next_implementation_offset: number | null;
+        }>;
+      }>(client, "find_implementations", { limit: 1, implementation_limit: 1 });
+      expect(first.total).toBe(1);
+      expect(first.offset).toBe(0);
+      expect(first.limit).toBe(1);
+      expect(first.next_offset).toBeNull();
+      expect(first.truncated).toBe(true);
+      expect(first.interfaces).toHaveLength(1);
+      expect(first.interfaces[0]).toMatchObject({
+        name: "Shape",
+        total_implementations: 2,
+        implementations_truncated: true,
+        next_implementation_offset: 1,
+      });
+
+      const second = await callJson<typeof first>(
+        client,
+        "find_implementations",
+        { limit: 1, implementation_limit: 1, implementation_offset: 1 }
+      );
+      expect(second.truncated).toBe(false);
+      expect(second.interfaces[0]).toMatchObject({
+        total_implementations: 2,
+        implementations_truncated: false,
+        next_implementation_offset: null,
       });
     });
   }, 60_000);
