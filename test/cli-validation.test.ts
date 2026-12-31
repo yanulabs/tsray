@@ -12,6 +12,10 @@ import {
   parseExportDepth,
   parseExportScope,
 } from "../src/cli/commands/export-command.js";
+import {
+  handleServe,
+  parseServeSettings,
+} from "../src/cli/commands/serve.js";
 
 const cleanup: string[] = [];
 
@@ -34,6 +38,17 @@ function captureThrown(action: () => unknown): unknown {
     return error;
   }
   throw new Error("expected action to throw");
+}
+
+async function captureRejection(
+  action: () => Promise<unknown>
+): Promise<unknown> {
+  try {
+    await action();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected action to reject");
 }
 
 describe("CLI flag validation", () => {
@@ -107,6 +122,94 @@ describe("CLI flag validation", () => {
           handleExport(["dot", target], values)
         );
         expect(error).toBeInstanceOf(UsageError);
+      }
+      expect(fs.existsSync(db)).toBe(false);
+    });
+  });
+
+  describe("serve flags", () => {
+    it("parses valid log level, port, and port range", () => {
+      expect(
+        parseServeSettings({
+          "log-level": "error",
+          port: "0",
+          "port-range": "0",
+        })
+      ).toEqual({ logLevel: "error", port: 0, portRange: 0 });
+    });
+
+    it("rejects invalid serve values with UsageError", () => {
+      const cases: Array<{
+        values: Record<string, string>;
+        message: string;
+      }> = [
+        {
+          values: { "log-level": "verbose" },
+          message: "Invalid --log-level: verbose",
+        },
+        {
+          values: { "log-level": "info", port: "not-a-port" },
+          message: "Invalid port: not-a-port",
+        },
+        {
+          values: { "log-level": "info", port: "70000" },
+          message: "Invalid port: 70000",
+        },
+        {
+          values: {
+            "log-level": "info",
+            port: "4321",
+            "port-range": "-1",
+          },
+          message: "Invalid port range: -1",
+        },
+        {
+          values: {
+            "log-level": "info",
+            port: "4321",
+            "port-range": "1.5",
+          },
+          message: "Invalid port range: 1.5",
+        },
+      ];
+      for (const { values, message } of cases) {
+        const error = captureThrown(() => parseServeSettings(values));
+        expect(error).toBeInstanceOf(UsageError);
+        expect((error as Error).message).toBe(message);
+      }
+    });
+
+    it("rejects invalid serve flags before creating the indexer and cache store", async () => {
+      const root = temporary();
+      const db = path.join(root, "should-not-exist.db");
+      const target = path.join(root, "missing-project");
+      const cases: Array<{
+        values: Record<string, string>;
+        message: string;
+      }> = [
+        {
+          values: { "log-level": "verbose" },
+          message: "Invalid --log-level: verbose",
+        },
+        {
+          values: { "log-level": "info", port: "not-a-port" },
+          message: "Invalid port: not-a-port",
+        },
+        {
+          values: {
+            "log-level": "info",
+            port: "4321",
+            "port-range": "-1",
+          },
+          message: "Invalid port range: -1",
+        },
+      ];
+      for (const { values, message } of cases) {
+        const error = await captureRejection(() =>
+          handleServe([target], { ...values, db })
+        );
+        expect(error).toBeInstanceOf(UsageError);
+        expect((error as Error).message).toBe(message);
       }
       expect(fs.existsSync(db)).toBe(false);
     });
