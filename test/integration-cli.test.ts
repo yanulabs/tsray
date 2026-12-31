@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { handleIntegrationCommand } from "../src/cli/commands/integration-commands.js";
+import { displayPath } from "../src/integration/clients.js";
 import {
   runMcpIntegration,
   runSkillIntegration,
@@ -133,6 +134,7 @@ function baseMcp(
     home,
     projectRoot: path.join(root, "project"),
     env: { PATH: "", HOME: home },
+    platform: "linux",
     ...overrides,
   };
 }
@@ -154,6 +156,7 @@ function baseSkill(
     home,
     projectRoot: path.join(root, "project"),
     env: { PATH: "", HOME: home },
+    platform: "linux",
     ...overrides,
   };
 }
@@ -176,7 +179,11 @@ describe("MCP and skill integration against a temporary HOME", () => {
     );
     expect(status.value).toBe(0);
     expect(JSON.parse(status.stdout)).toEqual([
-      { path: "~/.config/opencode/opencode.json", format: "opencode", configured: true },
+      {
+        path: displayPath(config, { home: path.join(root, "home"), platform: "linux" }),
+        format: "opencode",
+        configured: true,
+      },
     ]);
 
     const again = await capture(() =>
@@ -266,7 +273,8 @@ describe("MCP and skill integration against a temporary HOME", () => {
     expect(noUninstall.stdout).toBe("");
 
     const detectedRoot = temporary();
-    fs.mkdirSync(path.join(detectedRoot, "home", ".cursor"), { recursive: true });
+    const detectedHome = path.join(detectedRoot, "home");
+    fs.mkdirSync(path.join(detectedHome, ".cursor"), { recursive: true });
     const detected = await capture(() =>
       runMcpIntegration(
         baseMcp(detectedRoot, { dryRun: true, targets: ["detected"] })
@@ -279,7 +287,13 @@ describe("MCP and skill integration against a temporary HOME", () => {
       after: string;
     }>;
     expect(detectedJson).toHaveLength(1);
-    expect(detectedJson[0]).toMatchObject({ path: "~/.cursor/mcp.json", format: "cursor" });
+    expect(detectedJson[0]).toMatchObject({
+      path: displayPath(path.join(detectedHome, ".cursor", "mcp.json"), {
+        home: detectedHome,
+        platform: "linux",
+      }),
+      format: "cursor",
+    });
     expect(detectedJson[0]?.after).toContain('"tsray"');
 
     const installedRoot = temporary();
