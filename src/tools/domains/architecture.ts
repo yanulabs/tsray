@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { IndexSnapshot } from "../../index/types.js";
 import {
   explainDependency,
   getDeadCode,
@@ -10,6 +9,7 @@ import {
   getModuleOverview,
 } from "../../index/queries.js";
 import { exportDot, exportMarkdown, exportMermaid } from "../../render/exporters.js";
+import type { Page } from "../response.js";
 import {
   compactEdge,
   graphPaginationFields,
@@ -29,8 +29,14 @@ import {
 import { errorResult, jsonResult, textResult } from "../shared/results.js";
 import { compactTrue, maxCharsOptional, offsetOptional } from "../shared/schema.js";
 
-function moduleMarkdown(snapshot: IndexSnapshot, moduleName: string): string {
-  const overview = getModuleOverview(snapshot, moduleName);
+type ModuleOverviewData = ReturnType<typeof getModuleOverview>;
+
+function moduleMarkdown(
+  moduleName: string,
+  overview: ModuleOverviewData,
+  filePage: Page<ModuleOverviewData["files"][number]>,
+  dependencyPage: Page<ModuleOverviewData["dependencies"][number]>
+): string {
   if (!overview.module) {
     return `# Module ${moduleName}\n\nNo module named \`${moduleName}\` was indexed.\n`;
   }
@@ -52,7 +58,7 @@ function moduleMarkdown(snapshot: IndexSnapshot, moduleName: string): string {
     `| Fan-out | ${module.fanOut} |`,
     `| Test reachable symbols | ${module.testReachable} |`,
   ];
-  if (overview.dependencies.length > 0) {
+  if (dependencyPage.total > 0) {
     lines.push(
       "",
       "## Dependencies",
@@ -60,11 +66,17 @@ function moduleMarkdown(snapshot: IndexSnapshot, moduleName: string): string {
       "| Direction | Module | Imports | Symbol edges |",
       "| --- | --- | ---: | ---: |"
     );
-    for (const edge of overview.dependencies) {
+    for (const edge of dependencyPage.items) {
       lines.push(
         `| ${edge.from === module.name ? "out" : "in"} | \`${
           edge.from === module.name ? edge.to : edge.from
         }\` | ${edge.imports} | ${edge.symbols} |`
+      );
+    }
+    if (dependencyPage.next_offset !== null) {
+      lines.push(
+        "",
+        `_More dependencies available at dependency_offset=${dependencyPage.next_offset}._`
       );
     }
   }
@@ -83,10 +95,13 @@ function moduleMarkdown(snapshot: IndexSnapshot, moduleName: string): string {
     }
   }
   lines.push("", "## Files", "", "| File | LOC | Exports | Test |", "| --- | ---: | ---: | --- |");
-  for (const file of overview.files) {
+  for (const file of filePage.items) {
     lines.push(
       `| \`${file.path}\` | ${file.loc} | ${file.exports} | ${file.is_test ? "yes" : "no"} |`
     );
+  }
+  if (filePage.next_offset !== null) {
+    lines.push("", `_More files available at file_offset=${filePage.next_offset}._`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -98,20 +113,74 @@ export function registerArchitectureTools(context: ToolContext): void {
     "get_codebase_map",
     "Module scorecard, cross-module edges, cycles, hotspots, and summary coverage (md|json|dot|mermaid).",
     {
-      format: z.enum(["md", "json", "dot", "mermaid"]).default("md"),
-      top_modules: z.number().int().min(0).max(200).default(0),
-      sort_by: z.enum(["loc", "symbols", "fan_in", "fan_out", "name"]).default("loc"),
-      detail: z.enum(["compact", "full"]).default("compact"),
-      summary_only: z.boolean().default(false),
-      offset: offsetOptional,
-      edge_limit: z.number().int().min(1).max(1000).default(200),
-      edge_offset: offsetOptional,
+      format: z
+        .enum(["md", "json", "dot", "mermaid"])
+        .default("md")
+        .describe(
+          "md, dot, and mermaid render the full report or module graph; json supports module, edge, detail, and hotspot filters."
+        ),
+      top_modules: z
+        .number()
+        .int()
+        .min(0)
+        .max(200)
+        .default(0)
+        .describe("JSON only: number of top modules to return (0 = all)."),
+      sort_by: z
+        .enum(["loc", "symbols", "fan_in", "fan_out", "name"])
+        .default("loc")
+        .describe("JSON only: module sort order."),
+      detail: z
+        .enum(["compact", "full"])
+        .default("compact")
+        .describe("JSON only: module and coverage projection detail."),
+      summary_only: z
+        .boolean()
+        .default(false)
+        .describe("JSON only: omit the hotspots list."),
+      offset: offsetOptional.describe("JSON only: module page offset."),
+      edge_limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .default(200)
+        .describe("JSON only: maximum module edges per page."),
+      edge_offset: offsetOptional.describe("JSON only: module edge page offset."),
       max_chars: maxCharsOptional,
     },
     async (args) => {
       const snapshot = await controller.getSnapshot();
       const maxChars = numberArg(args, "max_chars", 30_000);
       const format = stringArg(args, "format") ?? "md";
+      if (format !== "json") {
+        const unsupportedParameters: string[] = [];
+        if (numberArg(args, "top_modules", 0) !== 0) unsupportedParameters.push("top_modules");
+        if ((stringArg(args, "sort_by") ?? "loc") !== "loc") {
+          unsupportedParameters.push("sort_by");
+        }
+        if ((stringArg(args, "detail") ?? "compact") !== "compact") {
+          unsupportedParameters.push("detail");
+        }
+        if (boolArg(args, "summary_only", false)) unsupportedParameters.push("summary_only");
+        if (numberArg(args, "offset", 0) !== 0) unsupportedParameters.push("offset");
+        if (numberArg(args, "edge_limit", 200) !== 200) {
+          unsupportedParameters.push("edge_limit");
+        }
+        if (numberArg(args, "edge_offset", 0) !== 0) {
+          unsupportedParameters.push("edge_offset");
+        }
+        if (unsupportedParameters.length > 0) {
+          return errorResult({
+            error: "unsupported_format_options",
+            format,
+            unsupported_parameters: unsupportedParameters,
+            hint: `format="${format}" renders the full ${
+              format === "md" ? "architecture report" : "module graph"
+            }; use format="json" to apply module, edge, detail, or hotspot filters.`,
+          });
+        }
+      }
       if (format === "md") return textResult(exportMarkdown(snapshot, store), maxChars);
       if (format === "dot") {
         return textResult(exportDot(snapshot, { scope: "module" }), maxChars);
@@ -199,12 +268,29 @@ export function registerArchitectureTools(context: ToolContext): void {
     "Compact module rollup with files, dependencies, hotspots, and test reachability.",
     {
       module: z.string(),
-      format: z.enum(["md", "json"]).default("json"),
-      file_limit: z.number().int().min(1).max(1000).default(100),
-      file_offset: offsetOptional,
-      dependency_limit: z.number().int().min(1).max(1000).default(100),
-      dependency_offset: offsetOptional,
-      compact: compactTrue,
+      format: z
+        .enum(["md", "json"])
+        .default("json")
+        .describe("md and json both honor file and dependency pagination."),
+      file_limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .default(100)
+        .describe("Maximum files per page in md and json."),
+      file_offset: offsetOptional.describe("File page offset in md and json."),
+      dependency_limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .default(100)
+        .describe("Maximum dependencies per page in md and json."),
+      dependency_offset: offsetOptional.describe("Dependency page offset in md and json."),
+      compact: compactTrue.describe(
+        "JSON projection detail; markdown always includes the full module metrics."
+      ),
       max_chars: maxCharsOptional,
     },
     async (args) => {
@@ -212,11 +298,7 @@ export function registerArchitectureTools(context: ToolContext): void {
       const moduleName = stringArg(args, "module");
       if (!moduleName) return errorResult({ error: "module_required" });
       const maxChars = numberArg(args, "max_chars", 20_000);
-      if (stringArg(args, "format") === "md") {
-        return textResult(moduleMarkdown(snapshot, moduleName), maxChars);
-      }
       const overview = getModuleOverview(snapshot, moduleName);
-      const compact = boolArg(args, "compact", true);
       const filePage = paginate(
         overview.files,
         numberArg(args, "file_offset", 0),
@@ -227,6 +309,13 @@ export function registerArchitectureTools(context: ToolContext): void {
         numberArg(args, "dependency_offset", 0),
         numberArg(args, "dependency_limit", 100)
       );
+      if (stringArg(args, "format") === "md") {
+        return textResult(
+          moduleMarkdown(moduleName, overview, filePage, dependencyPage),
+          maxChars
+        );
+      }
+      const compact = boolArg(args, "compact", true);
       return jsonResult(
         {
           module: overview.module

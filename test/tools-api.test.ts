@@ -359,6 +359,90 @@ describe("MCP tool API regressions", () => {
     });
   }, 60_000);
 
+  it("rejects inapplicable get_codebase_map filters on text formats and applies module limits to markdown", async () => {
+    await withClient(async ({ client }) => {
+      const md = await client.callTool({ name: "get_codebase_map", arguments: {} });
+      expect(md.isError).toBeFalsy();
+      expect(textOf(md)).toContain("# Architecture Report:");
+
+      for (const format of ["md", "dot", "mermaid"] as const) {
+        const rejected = await client.callTool({
+          name: "get_codebase_map",
+          arguments: { format, top_modules: 1, summary_only: true },
+        });
+        expect(rejected.isError).toBe(true);
+        const payload = JSON.parse(textOf(rejected)) as {
+          error: string;
+          format: string;
+          unsupported_parameters: string[];
+        };
+        expect(payload.error).toBe("unsupported_format_options");
+        expect(payload.format).toBe(format);
+        expect(payload.unsupported_parameters).toEqual(
+          expect.arrayContaining(["top_modules", "summary_only"])
+        );
+      }
+
+      const json = await callJson<{
+        hotspots: unknown[];
+        modules: unknown[];
+        total_modules: number;
+      }>(client, "get_codebase_map", {
+        format: "json",
+        top_modules: 1,
+        summary_only: true,
+      });
+      expect(json.modules).toHaveLength(1);
+      expect(json.total_modules).toBe(2);
+      expect(json.hotspots).toEqual([]);
+
+      const overviewMd = await client.callTool({
+        name: "get_module_overview",
+        arguments: { module: "root", format: "md", file_limit: 2 },
+      });
+      expect(overviewMd.isError).toBeFalsy();
+      const markdown = textOf(overviewMd);
+      const fileRows = markdown.match(
+        /\| `src\/[^`]+` \| \d+ \| \d+ \| (?:yes|no) \|/g
+      );
+      expect(fileRows).toHaveLength(2);
+      expect(markdown).toContain("`src/App.test.tsx`");
+      expect(markdown).toContain("`src/App.tsx`");
+      expect(markdown).not.toContain("`src/utils.ts`");
+      expect(markdown).toContain("More files available at file_offset=2.");
+
+      const nextFilePage = await client.callTool({
+        name: "get_module_overview",
+        arguments: { module: "root", format: "md", file_limit: 2, file_offset: 2 },
+      });
+      const nextMarkdown = textOf(nextFilePage);
+      expect(nextMarkdown).toContain("`src/main.tsx`");
+      expect(nextMarkdown).toContain("`src/theme.tsx`");
+      expect(nextMarkdown).not.toContain("`src/App.test.tsx`");
+      expect(nextMarkdown).toContain("More files available at file_offset=4.");
+
+      const withDependency = textOf(
+        await client.callTool({
+          name: "get_module_overview",
+          arguments: { module: "root", format: "md" },
+        })
+      );
+      expect(withDependency).toContain("| out | `components` |");
+      const dependencyPage = textOf(
+        await client.callTool({
+          name: "get_module_overview",
+          arguments: {
+            module: "root",
+            format: "md",
+            dependency_offset: 1,
+            dependency_limit: 1,
+          },
+        })
+      );
+      expect(dependencyPage).not.toContain("| out | `components` |");
+    });
+  }, 60_000);
+
   it("matches project_info filters case-insensitively across glob patterns and uppercase paths", async () => {
     expect(matchesProjectFilter("packages/MyApp/*", "packages/MyApp/tsconfig.json")).toBe(true);
     expect(matchesProjectFilter("PACKAGES/MYAPP/*", "packages/MyApp/tsconfig.json")).toBe(true);
