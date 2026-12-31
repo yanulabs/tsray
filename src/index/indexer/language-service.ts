@@ -153,25 +153,27 @@ export function createLanguageService(
     getScriptFileNames: () => project.programFiles,
     getScriptVersion: (fileName) => {
       const absolute = path.resolve(fileName);
+      const canonical = canonicalPath(absolute);
       return String(
-        options.fileVersions.get(absolute) ??
-          options.fileVersions.get(canonicalPath(absolute)) ??
+        options.fileVersions.get(canonical) ??
+          options.fileVersions.get(absolute) ??
           0
       );
     },
     getScriptSnapshot: (fileName) => {
       const absolute = path.resolve(fileName);
+      const canonical = canonicalPath(absolute);
       const version = String(
-        options.fileVersions.get(absolute) ??
-          options.fileVersions.get(canonicalPath(absolute)) ??
+        options.fileVersions.get(canonical) ??
+          options.fileVersions.get(absolute) ??
           0
       );
-      const cached = options.scriptSnapshots.get(absolute);
+      const cached = options.scriptSnapshots.get(canonical);
       if (cached && cached.version === version) return cached.snapshot;
       if (!fs.existsSync(absolute)) return undefined;
       const text = fs.readFileSync(absolute, "utf8");
       const snapshot = ts.ScriptSnapshot.fromString(text);
-      options.scriptSnapshots.set(absolute, { version, snapshot });
+      options.scriptSnapshots.set(canonical, { version, snapshot });
       return snapshot;
     },
     getCurrentDirectory: () => options.root,

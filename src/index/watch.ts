@@ -1,7 +1,7 @@
 import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
 import type { DualCacheStore } from "../cache/store.js";
-import type { TsReactIndexer } from "./indexer.js";
+import { DEPENDENCY_CACHE_FILES, type TsReactIndexer } from "./indexer.js";
 import type { IndexSnapshot } from "./types.js";
 import { isSourceFile } from "../util/paths.js";
 
@@ -97,6 +97,10 @@ export class IndexController {
   }
 
   async rebuild(options: { fullDiagnostics?: boolean } = {}): Promise<IndexSnapshot> {
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
     if (this.building) {
       this.queuedRebuild = {
         fullDiagnostics: Boolean(
@@ -117,6 +121,12 @@ export class IndexController {
     }
 
     let currentOptions = options;
+    if (this.queuedRebuild || this.pendingFiles.size > 0 || this.needsConfigReload) {
+      const next = this.consumeQueuedOptions();
+      currentOptions = {
+        fullDiagnostics: Boolean(options.fullDiagnostics || next.fullDiagnostics),
+      };
+    }
     const run = async (): Promise<IndexSnapshot> => {
       while (true) {
         const snapshot = await this.executeBuild(currentOptions);
@@ -187,7 +197,17 @@ export class IndexController {
 
   async getSnapshot(waitMs = 1500): Promise<IndexSnapshot> {
     if (this.building) {
-      await Promise.race([this.building, delay(waitMs)]);
+      if (!this.snapshot) {
+        // No snapshot is available yet, so waiting for the initial build is
+        // always better than queueing a duplicate full rebuild.
+        try {
+          await this.building;
+        } catch {
+          // Fall through to retry via rebuild() when the build failed.
+        }
+      } else {
+        await Promise.race([this.building, delay(waitMs)]);
+      }
     }
     if (this.snapshot) return this.snapshot;
     return this.rebuild({ fullDiagnostics: true });
@@ -205,8 +225,15 @@ export class IndexController {
       const base = path.basename(filePath);
       const relative = path.relative(this.indexer.root, filePath);
       this.pendingFiles.add(filePath);
-      if (CONFIG_FILES.has(base) || base.startsWith("tsconfig.") || base.startsWith("vite.config.")) {
+      if (
+        CONFIG_FILES.has(base) ||
+        base.startsWith("tsconfig.") ||
+        base.startsWith("vite.config.")
+      ) {
         this.needsConfigReload = true;
+      } else if (DEPENDENCY_CACHE_FILES.has(base)) {
+        // Forwarded to notifyFilesChanged so the dependency index and
+        // external source snapshots are invalidated without a config reload.
       } else if (!isSourceFile(relative) && !/\.css$/i.test(relative)) {
         this.pendingFiles.delete(filePath);
         return;
@@ -231,18 +258,10 @@ export class IndexController {
         };
         return;
       }
-      const files = [...this.pendingFiles];
       const reload = this.needsConfigReload;
-      this.pendingFiles.clear();
-      this.needsConfigReload = false;
-      try {
-        this.indexer.notifyFilesChanged(files, reload);
-        void this.rebuild({ fullDiagnostics: reload }).catch((error) =>
-          this.log(`[tsray] rebuild error: ${String(error)}`)
-        );
-      } catch (error) {
-        this.log(`[tsray] invalidation error: ${String(error)}`);
-      }
+      void this.rebuild({ fullDiagnostics: reload }).catch((error) =>
+        this.log(`[tsray] rebuild error: ${String(error)}`)
+      );
     }, 200);
   }
 

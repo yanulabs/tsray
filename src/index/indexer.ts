@@ -48,7 +48,7 @@ import {
   toPosix,
 } from "../util/paths.js";
 
-const DEPENDENCY_CACHE_FILES = new Set([
+export const DEPENDENCY_CACHE_FILES = new Set([
   "package.json",
   "pnpm-workspace.yaml",
   "pnpm-lock.yaml",
@@ -293,6 +293,8 @@ export class TsReactIndexer {
       }
       this.dependencyIndex = null;
       this.projectEntryCache.clear();
+      this.scriptSnapshots.clear();
+      this.documentRegistry = createLanguageServiceDocumentRegistry();
       this.loadProjects();
       this.packageEntrypoints = this.collectPackageEntrypoints();
       this.diagnosticsCache.clear();
@@ -305,8 +307,12 @@ export class TsReactIndexer {
     }
 
     let membershipChanged = false;
+    let dependencyChanged = false;
     for (const changed of changedFiles) {
-      if (DEPENDENCY_CACHE_FILES.has(path.basename(changed))) this.dependencyIndex = null;
+      if (DEPENDENCY_CACHE_FILES.has(path.basename(changed))) {
+        this.dependencyIndex = null;
+        dependencyChanged = true;
+      }
       const absolute = canonicalPath(changed);
       if (fs.existsSync(absolute) && isSourceFile(absolute)) {
         const relative = toPosix(path.relative(this.root, absolute));
@@ -327,22 +333,48 @@ export class TsReactIndexer {
       }
     }
 
+    if (dependencyChanged) {
+      // External declaration files use version "0" and must be re-read when
+      // dependencies change; cached diagnostics may also be stale.
+      this.scriptSnapshots.clear();
+      this.diagnosticsCache.clear();
+      this.documentRegistry = createLanguageServiceDocumentRegistry();
+    }
+
     if (membershipChanged) {
       this.dependencyIndex = null;
       this.loadProjects();
       this.packageEntrypoints = this.collectPackageEntrypoints();
     }
 
-    // Type errors can surface in direct importers after a dependency changes.
+    // Type errors can surface in transitive importers after a dependency
+    // changes. Propagate through the full reverse import graph, independent of
+    // the order fileImports happen to be stored in.
     if (this.lastSnapshot) {
+      const reverseImports = new Map<string, Set<string>>();
       for (const edge of this.lastSnapshot.fileImports) {
-        const from = path.resolve(this.root, edge.fromFile);
-        const to = path.resolve(this.root, edge.toFile);
-        if (this.dirtyFiles.has(to) && !this.dirtyFiles.has(from)) {
-          this.fileVersions.set(from, (this.fileVersions.get(from) ?? 0) + 1);
-          this.scriptSnapshots.delete(from);
-          this.dirtyFiles.add(from);
-          this.diagnosticsCache.delete(from);
+        const from = canonicalPath(path.resolve(this.root, edge.fromFile));
+        const to = canonicalPath(path.resolve(this.root, edge.toFile));
+        if (from === to) continue;
+        let importers = reverseImports.get(to);
+        if (!importers) {
+          importers = new Set();
+          reverseImports.set(to, importers);
+        }
+        importers.add(from);
+      }
+      const queue = [...this.dirtyFiles];
+      const propagated = new Set(this.dirtyFiles);
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        for (const importer of reverseImports.get(current) ?? []) {
+          if (propagated.has(importer)) continue;
+          propagated.add(importer);
+          this.fileVersions.set(importer, (this.fileVersions.get(importer) ?? 0) + 1);
+          this.scriptSnapshots.delete(importer);
+          this.dirtyFiles.add(importer);
+          this.diagnosticsCache.delete(importer);
+          queue.push(importer);
         }
       }
     }
