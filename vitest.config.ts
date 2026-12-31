@@ -7,5 +7,18 @@ export default defineConfig({
     hookTimeout: 30_000,
     pool: "forks",
     reporters: ["default"],
+    coverage: {
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      exclude: ["src/render/report-template.generated.ts", "test/fixtures/**"],
+      reporter: ["text", "lcov", "json-summary"],
+      reportsDirectory: "coverage",
+      thresholds: {
+        statements: 67.5,
+        branches: 56.5,
+        functions: 73,
+        lines: 70,
+      },
+    },
   },
 });
