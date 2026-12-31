@@ -286,13 +286,13 @@ function workspacePackageMatcher(patterns: readonly string[]): (relativeDir: str
 function findWorkspacePackage(
   root: string,
   packageFilter: string,
-  rootPackage: PackageJson
+  rootPackage: PackageJson,
+  patterns: readonly string[]
 ): WorkspacePackage | null {
   const rootResolved = path.resolve(root);
   if (rootPackage.name === packageFilter) {
     return { dir: rootResolved, relativeDir: ".", manifest: rootPackage };
   }
-  const patterns = readWorkspacePatterns(rootResolved, rootPackage);
   if (patterns.length === 0) return null;
   const belongsToWorkspace = workspacePackageMatcher(patterns);
   const normalizedFilter = packageFilter.replace(/^\.\//, "").replace(/\/+$/, "");
@@ -324,6 +324,50 @@ function findWorkspacePackage(
   };
   visit(rootResolved, 0);
   return result;
+}
+
+interface ResolvedRunnerPackage {
+  target: WorkspacePackage | null;
+  scripts: Record<string, string>;
+  workspace: string | undefined;
+}
+
+function resolveRunnerPackage(
+  root: string,
+  pkgFilter: string | undefined,
+  rootPackage: PackageJson
+): ResolvedRunnerPackage {
+  if (!pkgFilter) {
+    return {
+      target: null,
+      scripts: rootPackage.scripts ?? {},
+      workspace: undefined,
+    };
+  }
+  const patterns = readWorkspacePatterns(root, rootPackage);
+  const target = findWorkspacePackage(root, pkgFilter, rootPackage, patterns);
+  if (!target) {
+    if (patterns.length > 0) {
+      return { target: null, scripts: {}, workspace: undefined };
+    }
+    return {
+      target: null,
+      scripts: rootPackage.scripts ?? {},
+      workspace: pkgFilter,
+    };
+  }
+  if (target.relativeDir === ".") {
+    return {
+      target,
+      scripts: target.manifest.scripts ?? {},
+      workspace: undefined,
+    };
+  }
+  return {
+    target,
+    scripts: target.manifest.scripts ?? {},
+    workspace: target.manifest.name ?? target.relativeDir,
+  };
 }
 
 function packageConfigUnavailable(
@@ -360,9 +404,11 @@ export function detectTestRunner(
   const manager = detectPackageManager(root);
   const files = sanitizeRunnerFiles(root, scope.files);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
-  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
-  const pkg = target?.manifest ?? rootPackage;
-  const scripts = pkg.scripts ?? {};
+  const { target, scripts, workspace } = resolveRunnerPackage(
+    root,
+    pkgFilter,
+    rootPackage
+  );
   const deps = { ...(rootPackage.dependencies ?? {}), ...(rootPackage.devDependencies ?? {}) };
 
   if (config.runner.test) {
@@ -382,7 +428,7 @@ export function detectTestRunner(
       /\bjest\b/.test(script) && !/--ci\b/.test(script) && !/--watchAll=false\b/.test(script);
     const flags = vitestNeedsRun ? "--run" : jestNeedsCi ? "--ci --watchAll=false" : "";
     const suffix = flags ? `${manager === "npm" ? " -- " : " "}${flags}` : "";
-    const base = `${scriptCommand(manager, "test", pkgFilter)}${suffix}`;
+    const base = `${scriptCommand(manager, "test", workspace)}${suffix}`;
     return {
       available: true,
       command: appendFileArgs(base, files, manager === "npm"),
@@ -451,8 +497,11 @@ export function detectTypecheckRunner(
   const rootPackage = readPackage(root);
   const manager = detectPackageManager(root);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
-  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
-  const scripts = (target?.manifest ?? rootPackage).scripts ?? {};
+  const { target, scripts, workspace } = resolveRunnerPackage(
+    root,
+    pkgFilter,
+    rootPackage
+  );
   if (config.runner.typecheck) {
     if (pkgFilter) return packageConfigUnavailable(pkgFilter, "tsray.json runner.typecheck");
     return { available: true, command: config.runner.typecheck, source: "tsray.json runner.typecheck" };
@@ -461,7 +510,7 @@ export function detectTypecheckRunner(
   if (script) {
     return {
       available: true,
-      command: scriptCommand(manager, script, pkgFilter),
+      command: scriptCommand(manager, script, workspace),
       source: `package.json#scripts.${script}`,
     };
   }
@@ -487,8 +536,11 @@ export function detectLintRunner(
   const manager = detectPackageManager(root);
   const files = sanitizeRunnerFiles(root, scope.files);
   const pkgFilter = sanitizePackageFilter(scope.pkg);
-  const target = pkgFilter ? findWorkspacePackage(root, pkgFilter, rootPackage) : null;
-  const scripts = (target?.manifest ?? rootPackage).scripts ?? {};
+  const { target, scripts, workspace } = resolveRunnerPackage(
+    root,
+    pkgFilter,
+    rootPackage
+  );
   if (config.runner.lint) {
     if (pkgFilter) return packageConfigUnavailable(pkgFilter, "tsray.json runner.lint");
     return {
@@ -500,7 +552,7 @@ export function detectLintRunner(
   if (scripts.lint) {
     return {
       available: true,
-      command: appendFileArgs(scriptCommand(manager, "lint", pkgFilter), files, manager === "npm"),
+      command: appendFileArgs(scriptCommand(manager, "lint", workspace), files, manager === "npm"),
       source: "package.json#scripts.lint",
     };
   }
