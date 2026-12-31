@@ -308,3 +308,74 @@ describe("dual SQLite summary cache", () => {
     }
   });
 });
+
+describe("database removal sidecars", () => {
+  it("skips -wal and -shm sidecars when the base database is locked", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-remove-locked-"));
+    cleanup.push(directory);
+    const dbPath = path.join(directory, "locked.db");
+    const writer = new DatabaseSync(dbPath);
+    try {
+      writer.exec("PRAGMA journal_mode = WAL;");
+      writer.exec("CREATE TABLE t (id INTEGER);");
+      writer.exec("BEGIN IMMEDIATE;");
+      writer.exec("INSERT INTO t VALUES (1);");
+      const walPath = `${dbPath}-wal`;
+      const shmPath = `${dbPath}-shm`;
+      expect(fs.existsSync(walPath)).toBe(true);
+      expect(fs.existsSync(shmPath)).toBe(true);
+
+      const plan = planDatabaseRemoval("/tmp/root", "project", { overrideDb: dbPath });
+      const removal = removeDatabases(plan);
+      expect(removal.removed).toEqual([]);
+      expect(removal.skipped).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: dbPath }),
+          expect.objectContaining({
+            path: walPath,
+            reason: `base database was skipped: ${dbPath}`,
+          }),
+          expect.objectContaining({
+            path: shmPath,
+            reason: `base database was skipped: ${dbPath}`,
+          }),
+        ])
+      );
+      expect(fs.existsSync(dbPath)).toBe(true);
+      expect(fs.existsSync(walPath)).toBe(true);
+      expect(fs.existsSync(shmPath)).toBe(true);
+      writer.exec("ROLLBACK;");
+    } finally {
+      writer.close();
+    }
+  });
+
+  it("skips -wal and -shm sidecars when the base database is not SQLite", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-remove-invalid-"));
+    cleanup.push(directory);
+    const dbPath = path.join(directory, "fake.db");
+    fs.writeFileSync(dbPath, "definitely not sqlite");
+    fs.writeFileSync(`${dbPath}-wal`, "wal");
+    fs.writeFileSync(`${dbPath}-shm`, "shm");
+
+    const plan = planDatabaseRemoval("/tmp/root", "project", { overrideDb: dbPath });
+    const removal = removeDatabases(plan);
+    expect(removal.removed).toEqual([]);
+    expect(removal.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: dbPath, reason: "not a SQLite database" }),
+        expect.objectContaining({
+          path: `${dbPath}-wal`,
+          reason: `base database was skipped: ${dbPath}`,
+        }),
+        expect.objectContaining({
+          path: `${dbPath}-shm`,
+          reason: `base database was skipped: ${dbPath}`,
+        }),
+      ])
+    );
+    expect(fs.existsSync(dbPath)).toBe(true);
+    expect(fs.existsSync(`${dbPath}-wal`)).toBe(true);
+    expect(fs.existsSync(`${dbPath}-shm`)).toBe(true);
+  });
+});
