@@ -22,7 +22,7 @@ export function collectRuntimeIssues(
     details: string
   ): void => {
     const key = `${type}|${selector}`;
-    if ([seen.has(key), result.length >= 200].some(Boolean)) return;
+    if (seen.has(key) || result.length >= 200) return;
     seen.add(key);
     result.push({ viewport: viewportName, type, selector, details });
   };
@@ -40,23 +40,15 @@ export function collectRuntimeIssues(
       String(element.className ?? "")
     );
 
-  const isVisuallyHidden = (rect: AnyElement, style: AnyStyle): boolean => {
-    const clippedBox = [
-      rect.width <= 1,
-      rect.height <= 1,
-      /hidden|clip/.test(style.overflow),
-    ].every(Boolean);
-    const offscreen = [
-      Number.parseFloat(style.left) <= -999,
-      Number.parseFloat(style.top) <= -999,
-    ].some(Boolean);
-    return [
-      clippedBox,
-      style.clip === "rect(0px, 0px, 0px, 0px)",
-      style.clipPath === "inset(50%)",
-      style.position === "absolute" && offscreen,
-    ].some(Boolean);
-  };
+  const isVisuallyHidden = (rect: AnyElement, style: AnyStyle): boolean =>
+    (rect.width <= 1 &&
+      rect.height <= 1 &&
+      /hidden|clip/.test(style.overflow)) ||
+    style.clip === "rect(0px, 0px, 0px, 0px)" ||
+    style.clipPath === "inset(50%)" ||
+    (style.position === "absolute" &&
+      (Number.parseFloat(style.left) <= -999 ||
+        Number.parseFloat(style.top) <= -999));
 
   const ignoredTags = new Set([
     "SCRIPT",
@@ -102,53 +94,47 @@ export function collectRuntimeIssues(
   for (const element of Array.from(
     document.querySelectorAll("body *")
   ) as AnyElement[]) {
-    const skipElement = [
-      !(element instanceof view.HTMLElement),
-      element instanceof view.SVGElement,
-      Boolean(element.closest?.("svg")),
-      ignoredTags.has(element.tagName),
-    ].some(Boolean);
-    if (skipElement) continue;
-
     if (
-      [element.hidden, element.getAttribute("aria-hidden") === "true"].some(Boolean)
+      !(element instanceof view.HTMLElement) ||
+      element instanceof view.SVGElement ||
+      Boolean(element.closest?.("svg")) ||
+      ignoredTags.has(element.tagName)
     ) {
       continue;
     }
 
+    if (element.hidden || element.getAttribute("aria-hidden") === "true") {
+      continue;
+    }
+
     const style = view.getComputedStyle(element);
-    const hiddenStyle = [
-      ["none", "contents"].includes(style.display),
-      ["hidden", "collapse"].includes(style.visibility),
-      style.opacity === "0",
-      style.contentVisibility === "hidden",
-      style.pointerEvents === "none",
-    ].some(Boolean);
+    const hiddenStyle =
+      ["none", "contents"].includes(style.display) ||
+      ["hidden", "collapse"].includes(style.visibility) ||
+      style.opacity === "0" ||
+      style.contentVisibility === "hidden" ||
+      style.pointerEvents === "none";
     if (hiddenStyle) continue;
 
-    const offLayout = [
-      element.offsetParent === null,
-      !["fixed", "sticky"].includes(style.position),
-    ].every(Boolean);
+    const offLayout =
+      element.offsetParent === null &&
+      !["fixed", "sticky"].includes(style.position);
     if (offLayout) continue;
 
     const rect = element.getBoundingClientRect();
-    if (
-      [isHiddenUtility(element), isVisuallyHidden(rect, style)].some(Boolean)
-    ) {
+    if (isHiddenUtility(element) || isVisuallyHidden(rect, style)) {
       continue;
     }
 
     const selector = selectorFor(element);
 
-    const horizontalOverflow = [
-      style.display !== "inline",
-      element.clientWidth > 0,
-      element.scrollWidth > element.clientWidth + 2,
-      style.overflowX === "visible",
-      style.textOverflow !== "ellipsis",
-    ].every(Boolean);
-    if (horizontalOverflow) {
+    if (
+      style.display !== "inline" &&
+      element.clientWidth > 0 &&
+      element.scrollWidth > element.clientWidth + 2 &&
+      style.overflowX === "visible" &&
+      style.textOverflow !== "ellipsis"
+    ) {
       push(
         "ELEMENT_HORIZONTAL_OVERFLOW",
         selector,
@@ -156,15 +142,14 @@ export function collectRuntimeIssues(
       );
     }
 
-    const clippedText = [
-      element.childElementCount === 0,
-      String(element.textContent ?? "").trim().length > 0,
-      element.clientHeight > 0,
-      element.scrollHeight > element.clientHeight + 3,
-      style.overflowY === "hidden",
-      style.webkitLineClamp === "none",
-    ].every(Boolean);
-    if (clippedText) {
+    if (
+      element.childElementCount === 0 &&
+      String(element.textContent ?? "").trim().length > 0 &&
+      element.clientHeight > 0 &&
+      element.scrollHeight > element.clientHeight + 3 &&
+      style.overflowY === "hidden" &&
+      style.webkitLineClamp === "none"
+    ) {
       push(
         "CLIPPED_TEXT",
         selector,
@@ -176,9 +161,9 @@ export function collectRuntimeIssues(
     const interactive =
       interactiveTags.has(element.tagName) ||
       interactiveRoles.has(role ?? "");
-    if ([!interactive, element.disabled].some(Boolean)) continue;
+    if (!interactive || element.disabled) continue;
 
-    if ([rect.width === 0, rect.height === 0].some(Boolean)) {
+    if (rect.width === 0 || rect.height === 0) {
       push(
         "COLLAPSED_INTERACTIVE_ELEMENT",
         selector,
@@ -187,13 +172,12 @@ export function collectRuntimeIssues(
       continue;
     }
 
-    const withinViewport = [
-      rect.top >= 0,
-      rect.left >= 0,
-      rect.bottom <= view.innerHeight,
-      rect.right <= view.innerWidth,
-    ].every(Boolean);
-    if (withinViewport) {
+    if (
+      rect.top >= 0 &&
+      rect.left >= 0 &&
+      rect.bottom <= view.innerHeight &&
+      rect.right <= view.innerWidth
+    ) {
       const centerX = rect.left + rect.width / 2;
       const centerY = rect.top + rect.height / 2;
       const topElement = document.elementFromPoint(centerX, centerY);

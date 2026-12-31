@@ -378,6 +378,7 @@ interface FakeElementOptions {
   contains?: (node: unknown) => boolean;
   closest?: (selector: string) => unknown;
   svg?: boolean;
+  reads?: string[];
 }
 
 function defaultStyle(): Record<string, string> {
@@ -448,21 +449,27 @@ function installFakeDom(options: {
       return { ...defaultStyle(), ...(this.opts.style ?? {}) };
     }
     get clientWidth(): number {
+      this.opts.reads?.push("clientWidth");
       return this.opts.clientWidth ?? 100;
     }
     get scrollWidth(): number {
+      this.opts.reads?.push("scrollWidth");
       return this.opts.scrollWidth ?? 100;
     }
     get clientHeight(): number {
+      this.opts.reads?.push("clientHeight");
       return this.opts.clientHeight ?? 20;
     }
     get scrollHeight(): number {
+      this.opts.reads?.push("scrollHeight");
       return this.opts.scrollHeight ?? 20;
     }
     get textContent(): string {
+      this.opts.reads?.push("textContent");
       return this.opts.textContent ?? "";
     }
     get childElementCount(): number {
+      this.opts.reads?.push("childElementCount");
       return this.opts.childElementCount ?? 0;
     }
     get offsetParent(): unknown {
@@ -686,6 +693,43 @@ describe("runtime-check DOM script", () => {
     } finally {
       dom.restore();
     }
+  });
+
+  it("short-circuits DOM layout reads for ancestor containers and inline elements", () => {
+    const containerReads: string[] = [];
+    const inlineReads: string[] = [];
+    const dom = installFakeDom({
+      elements: [
+        {
+          id: "container",
+          childElementCount: 2,
+          textContent: "not leaf text",
+          clientHeight: 20,
+          scrollHeight: 24,
+          style: { overflowY: "hidden" },
+          reads: containerReads,
+        },
+        {
+          id: "inline",
+          tagName: "SPAN",
+          style: { display: "inline", overflowX: "visible" },
+          clientWidth: 10,
+          scrollWidth: 30,
+          childElementCount: 1,
+          reads: inlineReads,
+        },
+      ],
+    });
+    try {
+      expect(dom.issues("desktop")).toEqual([]);
+    } finally {
+      dom.restore();
+    }
+    expect(containerReads).not.toContain("textContent");
+    expect(containerReads).not.toContain("clientHeight");
+    expect(containerReads).not.toContain("scrollHeight");
+    expect(inlineReads).not.toContain("clientWidth");
+    expect(inlineReads).not.toContain("scrollWidth");
   });
 });
 
