@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { DatabaseSync } from "./sqlite.js";
+import { readProjectCacheRows } from "./project-cache-rows.js";
 import type { ProjectCacheEntry, ProjectCacheProvider } from "../../index/types.js";
-import { PROJECT_CACHE_VERSION } from "../../index/types.js";
 
 export class ReadOnlyProjectCacheStore implements ProjectCacheProvider {
   private readonly database: DatabaseSync | null;
@@ -16,43 +16,12 @@ export class ReadOnlyProjectCacheStore implements ProjectCacheProvider {
   }
 
   readProjects(projectPaths: string[]): Map<string, ProjectCacheEntry> {
-    const result = new Map<string, ProjectCacheEntry>();
-    if (!this.database) return result;
+    if (!this.database) return new Map();
     try {
-      const statement = this.database.prepare(
-        "SELECT project_path, input_hash, project_sig_hash, payload_json FROM project_cache WHERE project_path = ?"
-      );
-      for (const projectPath of projectPaths) {
-        const row = statement.get(projectPath) as {
-          project_path: string;
-          input_hash: string;
-          project_sig_hash: string;
-          payload_json: string;
-        } | undefined;
-        if (!row) continue;
-        const entry = JSON.parse(row.payload_json) as ProjectCacheEntry;
-        if (
-          entry.cacheVersion !== PROJECT_CACHE_VERSION ||
-          entry.projectPath !== row.project_path ||
-          entry.inputHash !== row.input_hash ||
-          entry.projectSigHash !== row.project_sig_hash ||
-          typeof entry.outputHash !== "string" ||
-          !Array.isArray(entry.symbols) ||
-          !Array.isArray(entry.edges) ||
-          !Array.isArray(entry.fileImports) ||
-          !Array.isArray(entry.files) ||
-          !Array.isArray(entry.warnings) ||
-          !Array.isArray(entry.prodErrors) ||
-          !Array.isArray(entry.modules)
-        ) {
-          continue;
-        }
-        result.set(projectPath, entry);
-      }
+      return readProjectCacheRows(this.database, projectPaths);
     } catch {
       return new Map();
     }
-    return result;
   }
 
   writeProjects(_entries: ProjectCacheEntry[]): void {
