@@ -66,7 +66,7 @@ function injectReport(template: string, json: string, live: boolean): string {
   }
 
   if (output.includes("__TSRAY_REPORT_DATA__")) {
-    return output.replace("__TSRAY_REPORT_DATA__", json);
+    return output.replace("__TSRAY_REPORT_DATA__", () => json);
   }
 
   throw new Error("Report template is missing the tsray-data script tag");
@@ -116,16 +116,24 @@ const FALLBACK_TEMPLATE = `<!doctype html>
 <script>
 (function () {
   var data = JSON.parse(document.getElementById("tsray-data").textContent);
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
+  function code(value) {
+    return "<code>" + esc(value) + "</code>";
+  }
   document.getElementById("title").textContent = data.project + " · Architecture Report";
   document.getElementById("subtitle").textContent = data.repo + " · " + data.metrics.files + " files · generated " + data.generated_at;
   var metrics = [["Symbols", data.metrics.symbols], ["Components", data.metrics.components], ["Hooks", data.metrics.hooks], ["Modules", data.metrics.modules], ["Edges", data.metrics.edges], ["Cycles", data.metrics.cycles], ["Dead", data.metrics.dead], ["Summary coverage", data.coverage.percent + "%"]];
-  document.getElementById("metrics").innerHTML = metrics.map(function (item) { return '<div class="metric"><b>' + item[1] + '</b><span>' + item[0] + '</span></div>'; }).join("");
+  document.getElementById("metrics").innerHTML = metrics.map(function (item) { return '<div class="metric"><b>' + esc(item[1]) + '</b><span>' + esc(item[0]) + '</span></div>'; }).join("");
   function table(headers, rows) {
-    return "<table><thead><tr>" + headers.map(function (h) { return "<th>" + h + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.map(function (row) { return "<tr>" + row.map(function (cell) { return "<td>" + cell + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>";
+    return "<table><thead><tr>" + headers.map(function (h) { return "<th>" + esc(h) + "</th>"; }).join("") + "</tr></thead><tbody>" + rows.map(function (row) { return "<tr>" + row.map(function (cell) { return "<td>" + cell + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>";
   }
-  document.getElementById("modules").innerHTML = table(["Module", "Files", "Symbols", "Prod LOC", "Fan-in", "Fan-out", "Cycle"], data.modules.map(function (m) { return ["<code>" + m.name + "</code>", m.files, m.symbols, m.prod_loc, m.fan_in, m.fan_out, m.cycle ? '<span class="warn">YES</span>' : "no"]; }));
-  document.getElementById("hotspots").innerHTML = table(["Symbol", "Kind", "File", "Complexity", "Fan-in", "Tested", "Risk"], data.hotspots.slice(0, 25).map(function (h) { return ["<code>" + h.name + "</code>", '<span class="pill">' + h.kind + "</span>", "<code>" + h.file + ":" + h.line + "</code>", h.complexity, h.fanIn, h.testReachable ? "yes" : "NO", h.riskScore]; }));
-  document.getElementById("dead").innerHTML = data.dead_code.length ? table(["Symbol", "Kind", "File"], data.dead_code.slice(0, 100).map(function (s) { return ["<code>" + s.name + "</code>", s.kind, "<code>" + s.file + ":" + s.line + "</code>"]; })) : '<p class="muted">No dead symbols detected.</p>';
+  document.getElementById("modules").innerHTML = table(["Module", "Files", "Symbols", "Prod LOC", "Fan-in", "Fan-out", "Cycle"], data.modules.map(function (m) { return [code(m.name), esc(m.files), esc(m.symbols), esc(m.prod_loc), esc(m.fan_in), esc(m.fan_out), m.cycle ? '<span class="warn">YES</span>' : "no"]; }));
+  document.getElementById("hotspots").innerHTML = table(["Symbol", "Kind", "File", "Complexity", "Fan-in", "Tested", "Risk"], data.hotspots.slice(0, 25).map(function (h) { return [code(h.name), '<span class="pill">' + esc(h.kind) + "</span>", code(h.file + ":" + h.line), esc(h.complexity), esc(h.fanIn), h.testReachable ? "yes" : "NO", esc(h.riskScore)]; }));
+  document.getElementById("dead").innerHTML = data.dead_code.length ? table(["Symbol", "Kind", "File"], data.dead_code.slice(0, 100).map(function (s) { return [code(s.name), esc(s.kind), code(s.file + ":" + s.line)]; })) : '<p class="muted">No dead symbols detected.</p>';
 })();
 </script>
 </body>

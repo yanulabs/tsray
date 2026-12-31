@@ -20,6 +20,8 @@ export interface GraphViewEdge {
   line: number;
 }
 
+const MAX_GRAPH_NODES = 2000;
+
 export function getCallGraph(
   snapshot: IndexSnapshot,
   rootId: string,
@@ -42,6 +44,7 @@ export function getCallGraph(
   const nodes = new Map<string, GraphViewNode>();
   const edges = new Map<string, GraphViewEdge>();
   const seenPairs = new Set<string>();
+  const visited = new Set<string>([rootId]);
   let truncated = false;
 
   const addNode = (id: string): void => {
@@ -75,11 +78,15 @@ export function getCallGraph(
         if (!CALL_EDGE_KINDS.has(edge.kind)) continue;
         const other = edge.fromId === current ? edge.toId : edge.fromId;
         if (!snapshot.symbols.has(other)) continue;
-        if (!nodes.has(other) && nodes.size >= 2000) {
-          truncated = true;
-          break;
+        if (!visited.has(other)) {
+          if (nodes.size >= MAX_GRAPH_NODES) {
+            truncated = true;
+            break;
+          }
+          visited.add(other);
+          addNode(other);
+          next.push(other);
         }
-        addNode(other);
         const key = `${edge.fromId}|${edge.toId}|${edge.kind}|${edge.file}:${edge.line}`;
         if (!seenPairs.has(key)) {
           seenPairs.add(key);
@@ -91,7 +98,6 @@ export function getCallGraph(
             line: edge.line,
           });
         }
-        if (!next.includes(other)) next.push(other);
       }
       if (truncated) break;
     }
@@ -119,6 +125,7 @@ export function getComponentTree(
   edges: GraphViewEdge[];
   contexts: GraphViewNode[];
   hooks: GraphViewNode[];
+  truncated: boolean;
 } {
   const graph = graphOf(snapshot);
   const requestedDepth = options.depth ?? 2;
@@ -130,6 +137,8 @@ export function getComponentTree(
   const edges = new Map<string, GraphViewEdge>();
   const contexts = new Map<string, GraphViewNode>();
   const hooks = new Map<string, GraphViewNode>();
+  const visited = new Set<string>([rootId]);
+  let truncated = false;
 
   const addNode = (symbol: SymbolRecord): void => {
     const node: GraphViewNode = {
@@ -147,11 +156,24 @@ export function getComponentTree(
   };
 
   const root = snapshot.symbols.get(rootId);
-  if (!root) return { root: rootId, nodes: [], edges: [], contexts: [], hooks: [] };
+  if (!root) {
+    return {
+      root: rootId,
+      nodes: [],
+      edges: [],
+      contexts: [],
+      hooks: [],
+      truncated: false,
+    };
+  }
   addNode(root);
 
   let frontier = [rootId];
-  for (let level = 0; level < depth && frontier.length > 0; level++) {
+  for (
+    let level = 0;
+    level < depth && frontier.length > 0 && !truncated;
+    level++
+  ) {
     const next: string[] = [];
     for (const current of frontier) {
       const outgoing =
@@ -164,7 +186,15 @@ export function getComponentTree(
           edge.fromId === current ? edge.toId : edge.fromId
         );
         if (!otherSymbol || otherSymbol.id === current) continue;
-        addNode(otherSymbol);
+        if (!visited.has(otherSymbol.id)) {
+          if (nodes.size >= MAX_GRAPH_NODES) {
+            truncated = true;
+            break;
+          }
+          visited.add(otherSymbol.id);
+          addNode(otherSymbol);
+          next.push(otherSymbol.id);
+        }
         const key = `${edge.fromId}|${edge.toId}|${edge.kind}|${edge.file}:${edge.line}`;
         if (!edges.has(key)) {
           edges.set(key, {
@@ -175,8 +205,8 @@ export function getComponentTree(
             line: edge.line,
           });
         }
-        if (!next.includes(otherSymbol.id)) next.push(otherSymbol.id);
       }
+      if (truncated) break;
     }
     frontier = next;
   }
@@ -187,5 +217,6 @@ export function getComponentTree(
     edges: [...edges.values()],
     contexts: [...contexts.values()],
     hooks: [...hooks.values()],
+    truncated,
   };
 }
