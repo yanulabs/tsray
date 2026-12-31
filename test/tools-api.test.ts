@@ -443,6 +443,43 @@ describe("MCP tool API regressions", () => {
     });
   }, 60_000);
 
+  it("documents every registered tool and parameter in SKILL.md", async () => {
+    const skillPath = fileURLToPath(
+      new URL("../.opencode/skills/tsray/SKILL.md", import.meta.url)
+    );
+    const skill = fs.readFileSync(skillPath, "utf8");
+    const catalogStart = skill.indexOf("## Tool catalog");
+    const catalogEnd = skill.indexOf("## Response efficiency");
+    expect(catalogStart).toBeGreaterThan(-1);
+    expect(catalogEnd).toBeGreaterThan(catalogStart);
+    const rows = new Map<string, string>();
+    for (const line of skill.slice(catalogStart, catalogEnd).split("\n")) {
+      const match = /^\| `([^`]+)` \| (.+) \|$/.exec(line);
+      if (match) rows.set(match[1]!, match[2]!);
+    }
+
+    await withClient(async ({ client }) => {
+      const listed = await client.listTools();
+      expect([...rows.keys()].sort()).toEqual(
+        listed.tools.map((tool) => tool.name).sort()
+      );
+      for (const tool of listed.tools) {
+        const row = rows.get(tool.name)!;
+        const tokens = new Set(
+          [...row.matchAll(/`([^`]+)`/g)].map((match) => match[1]!)
+        );
+        const properties = Object.keys(tool.inputSchema.properties ?? {});
+        expect(properties.length).toBeGreaterThan(0);
+        for (const param of properties) {
+          expect(
+            tokens.has(param),
+            `${tool.name} should document parameter ${param}`
+          ).toBe(true);
+        }
+      }
+    });
+  }, 60_000);
+
   it("matches project_info filters case-insensitively across glob patterns and uppercase paths", async () => {
     expect(matchesProjectFilter("packages/MyApp/*", "packages/MyApp/tsconfig.json")).toBe(true);
     expect(matchesProjectFilter("PACKAGES/MYAPP/*", "packages/MyApp/tsconfig.json")).toBe(true);
