@@ -4,7 +4,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { afterAll, describe, expect, it } from "vitest";
 import { ConfigError, applyMcpConfig } from "../src/integration/config.js";
-import { tomlHeaderPath } from "../src/integration/config/codex.js";
+import { splitTomlKey, tomlHeaderPath } from "../src/integration/config/codex.js";
 
 const cleanup: string[] = [];
 
@@ -72,6 +72,157 @@ describe("Codex TOML configuration", () => {
     expect(afterText).toContain('[projects."/Users/me/[work]"]');
     const after = parseToml(afterText) as { mcp_servers?: Record<string, unknown> };
     expect(after.mcp_servers?.tsray).toBeUndefined();
+  });
+
+  it("rejects array lines, commas, and invalid bare keys in table headers", () => {
+    expect(tomlHeaderPath('  ["a", "b"]')).toBeNull();
+    expect(tomlHeaderPath('["a", "b"]')).toBeNull();
+    expect(tomlHeaderPath("[a, b]")).toBeNull();
+    expect(tomlHeaderPath("[a,b]")).toBeNull();
+    expect(tomlHeaderPath("[a b]")).toBeNull();
+    expect(tomlHeaderPath("[a..b]")).toBeNull();
+    expect(tomlHeaderPath("[.a]")).toBeNull();
+    expect(tomlHeaderPath("[a.]")).toBeNull();
+    expect(tomlHeaderPath("[]")).toBeNull();
+    expect(tomlHeaderPath('[a."b,c"]')).toEqual(["a", "b,c"]);
+    expect(tomlHeaderPath("[a.b-c_1]")).toEqual(["a", "b-c_1"]);
+    expect(splitTomlKey('"a", "b"')).toBeNull();
+    expect(splitTomlKey("a,b")).toBeNull();
+    expect(splitTomlKey("a b")).toBeNull();
+    expect(splitTomlKey("a..b")).toBeNull();
+  });
+
+  it("preserves indented array lines when removing a Codex server block", () => {
+    const root = temporary();
+    const file = path.join(root, "config.toml");
+    fs.writeFileSync(
+      file,
+      [
+        "matrix = [",
+        '  ["a", "b"],',
+        '  ["c", "d"],',
+        "]",
+        "",
+        "[mcp_servers.tsray]",
+        'command = "old"',
+        "options = [",
+        '  ["x", "y"],',
+        "]",
+        "",
+        "[mcp_servers.other]",
+        'command = "other"',
+        "",
+      ].join("\n")
+    );
+
+    const installed = applyMcpConfig({ format: "codex", path: file }, "install", "tsray", command);
+    expect(installed.result).toBe("installed");
+    const parsed = parseToml(fs.readFileSync(file, "utf8")) as {
+      matrix: string[][];
+      mcp_servers: Record<string, { command: string; options?: string[][] }>;
+    };
+    expect(parsed.matrix).toEqual([
+      ["a", "b"],
+      ["c", "d"],
+    ]);
+    expect(parsed.mcp_servers.tsray?.command).toBe(command.command);
+    expect(parsed.mcp_servers.tsray?.options).toBeUndefined();
+    expect(parsed.mcp_servers.other?.command).toBe("other");
+  });
+
+  it("ignores table, inline, and dotted key text inside multiline strings", () => {
+    const root = temporary();
+    const file = path.join(root, "config.toml");
+    fs.writeFileSync(
+      file,
+      [
+        'model = "gpt-5"',
+        'developer_instructions = """',
+        "Prefer small diffs.",
+        "[mcp_servers.tsray]",
+        'command = "fake"',
+        "mcp_servers = { fake = {} }",
+        'mcp_servers.tsray.command = "fake"',
+        '["a", "b"]',
+        '"""',
+        "",
+        "[profiles.literal]",
+        "notes = '''",
+        "[mcp_servers.other]",
+        'command = "fake-other"',
+        "mcp_servers.tsray.args = []",
+        "'''",
+        "",
+        "[mcp_servers.other]",
+        'command = "other"',
+        "",
+      ].join("\n")
+    );
+
+    const installed = applyMcpConfig({ format: "codex", path: file }, "install", "tsray", command);
+    expect(installed.result).toBe("installed");
+    const parsed = parseToml(fs.readFileSync(file, "utf8")) as {
+      developer_instructions: string;
+      profiles: { literal: { notes: string } };
+      mcp_servers: Record<string, { command: string }>;
+    };
+    expect(parsed.developer_instructions).toContain("[mcp_servers.tsray]");
+    expect(parsed.developer_instructions).toContain("mcp_servers = { fake = {} }");
+    expect(parsed.profiles.literal.notes).toContain("[mcp_servers.other]");
+    expect(parsed.mcp_servers.tsray?.command).toBe(command.command);
+    expect(parsed.mcp_servers.other?.command).toBe("other");
+
+    const removed = applyMcpConfig({ format: "codex", path: file }, "uninstall", "tsray", command);
+    expect(removed.result).toBe("removed");
+    const after = parseToml(fs.readFileSync(file, "utf8")) as {
+      developer_instructions: string;
+      profiles: { literal: { notes: string } };
+      mcp_servers?: Record<string, { command: string }>;
+    };
+    expect(after.developer_instructions).toContain("[mcp_servers.tsray]");
+    expect(after.profiles.literal.notes).toContain("[mcp_servers.other]");
+    expect(after.mcp_servers?.tsray).toBeUndefined();
+    expect(after.mcp_servers?.other?.command).toBe("other");
+  });
+
+  it("replaces a server block containing multiline strings with table-like text", () => {
+    const root = temporary();
+    const file = path.join(root, "config.toml");
+    fs.writeFileSync(
+      file,
+      [
+        'model = "gpt-5"',
+        "",
+        "[mcp_servers.tsray]",
+        'command = "old"',
+        'developer_instructions = """',
+        "Use [mcp_servers.other] carefully.",
+        "[mcp_servers.other]",
+        'command = "not-a-header"',
+        '"""',
+        "",
+        "[mcp_servers.other]",
+        'command = "other"',
+        "",
+      ].join("\n")
+    );
+
+    const installed = applyMcpConfig({ format: "codex", path: file }, "install", "tsray", command);
+    expect(installed.result).toBe("installed");
+    const parsed = parseToml(fs.readFileSync(file, "utf8")) as {
+      mcp_servers: Record<string, { command: string; developer_instructions?: string }>;
+    };
+    expect(parsed.mcp_servers.tsray?.command).toBe(command.command);
+    expect(parsed.mcp_servers.tsray?.developer_instructions).toBeUndefined();
+    expect(parsed.mcp_servers.other?.command).toBe("other");
+
+    const removed = applyMcpConfig({ format: "codex", path: file }, "uninstall", "tsray", command);
+    expect(removed.result).toBe("removed");
+    const after = parseToml(fs.readFileSync(file, "utf8")) as {
+      mcp_servers?: Record<string, { command: string }>;
+    };
+    expect(after.mcp_servers?.tsray).toBeUndefined();
+    expect(after.mcp_servers?.other?.command).toBe("other");
   });
 
   it("refuses inline and dotted mcp_servers definitions", () => {

@@ -24,34 +24,63 @@ function findUnquotedEquals(line: string): number {
   return -1;
 }
 
-export function splitTomlKey(raw: string): string[] {
+const BARE_KEY_CHAR = /^[A-Za-z0-9_-]$/;
+
+function isTomlSpace(char: string | undefined): boolean {
+  return char === " " || char === "\t";
+}
+
+export function splitTomlKey(raw: string): string[] | null {
   const parts: string[] = [];
-  let current = "";
-  let quote: "'" | '"' | null = null;
-  let escaped = false;
-  for (const char of raw.trim()) {
-    if (quote) {
-      if (escaped) {
-        current += char;
-        escaped = false;
-      } else if (char === "\\" && quote === '"') {
-        escaped = true;
-      } else if (char === quote) {
-        quote = null;
-      } else {
-        current += char;
+  let index = 0;
+  const skipWhitespace = (): void => {
+    while (index < raw.length && isTomlSpace(raw[index])) index++;
+  };
+  skipWhitespace();
+  if (index === raw.length) return null;
+  while (index < raw.length) {
+    const quote = raw[index];
+    let part = "";
+    if (quote === '"' || quote === "'") {
+      const basic = quote === '"';
+      index++;
+      let closed = false;
+      while (index < raw.length) {
+        const char = raw[index]!;
+        if (basic && char === "\\") {
+          index++;
+          if (index >= raw.length) return null;
+          part += raw[index]!;
+          index++;
+          continue;
+        }
+        if (char === quote) {
+          closed = true;
+          index++;
+          break;
+        }
+        if (char === "\n" || char === "\r") return null;
+        part += char;
+        index++;
       }
-    } else if (char === "'" || char === '"') {
-      quote = char;
-    } else if (char === ".") {
-      parts.push(current.trim());
-      current = "";
-    } else if (!/\s/.test(char)) {
-      current += char;
+      if (!closed) return null;
+    } else if (quote !== undefined && BARE_KEY_CHAR.test(quote)) {
+      while (index < raw.length && BARE_KEY_CHAR.test(raw[index]!)) {
+        part += raw[index]!;
+        index++;
+      }
+    } else {
+      return null;
     }
+    parts.push(part);
+    skipWhitespace();
+    if (index === raw.length) break;
+    if (raw[index] !== ".") return null;
+    index++;
+    skipWhitespace();
+    if (index === raw.length) return null;
   }
-  parts.push(current.trim());
-  return parts;
+  return parts.length > 0 ? parts : null;
 }
 
 export function tomlHeaderPath(line: string): string[] | null {
@@ -96,8 +125,65 @@ export function tomlHeaderPath(line: string): string[] | null {
   if (!closed || quote) return null;
   if (!/^\s*(?:#.*)?$/.test(trimmed.slice(index))) return null;
   const path = splitTomlKey(content);
-  if (path.length === 0 || path.some((part) => part.length === 0)) return null;
+  if (!path) return null;
   return path;
+}
+
+type MultilineString = '"""' | "'''" | null;
+
+function scanMultilineString(line: string, initial: MultilineString): MultilineString {
+  let state = initial;
+  let escaped = false;
+  for (let index = 0; index < line.length; index++) {
+    const char = line[index]!;
+    if (state === '"""') {
+      if (escaped) {
+        escaped = false;
+      } else if (char === "\\") {
+        escaped = true;
+      } else if (char === '"' && line.startsWith('"""', index)) {
+        state = null;
+        index += 2;
+      }
+      continue;
+    }
+    if (state === "'''") {
+      if (char === "'" && line.startsWith("'''", index)) {
+        state = null;
+        index += 2;
+      }
+      continue;
+    }
+    if (char === "#") break;
+    if (char === '"') {
+      if (line.startsWith('"""', index)) {
+        state = '"""';
+        index += 2;
+        continue;
+      }
+      index++;
+      while (index < line.length) {
+        const inner = line[index]!;
+        if (inner === "\\") {
+          index += 2;
+          continue;
+        }
+        if (inner === '"') break;
+        index++;
+      }
+      continue;
+    }
+    if (char === "'") {
+      if (line.startsWith("'''", index)) {
+        state = "'''";
+        index += 2;
+        continue;
+      }
+      index++;
+      while (index < line.length && line[index] !== "'") index++;
+    }
+  }
+  return state;
 }
 
 export function codexMatches(header: string[], name: string): boolean {
@@ -106,17 +192,29 @@ export function codexMatches(header: string[], name: string): boolean {
 
 export function codexBlocks(lines: string[], name: string): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
+  let multiline: MultilineString = null;
   let index = 0;
   while (index < lines.length) {
-    const header = tomlHeaderPath(lines[index]!);
-    if (!header || !codexMatches(header, name)) {
-      index++;
-      continue;
+    const line = lines[index]!;
+    if (multiline === null) {
+      const header = tomlHeaderPath(line);
+      if (header && codexMatches(header, name)) {
+        let end = index + 1;
+        let blockMultiline: MultilineString = null;
+        while (end < lines.length) {
+          const next = lines[end]!;
+          if (blockMultiline === null && tomlHeaderPath(next) !== null) break;
+          blockMultiline = scanMultilineString(next, blockMultiline);
+          end++;
+        }
+        ranges.push([index, end]);
+        index = end;
+        multiline = blockMultiline;
+        continue;
+      }
     }
-    let end = index + 1;
-    while (end < lines.length && tomlHeaderPath(lines[end]!) === null) end++;
-    ranges.push([index, end]);
-    index = end;
+    multiline = scanMultilineString(line, multiline);
+    index++;
   }
   return ranges;
 }
@@ -189,7 +287,11 @@ export function renderCodex(name: string, command: McpCommand): string {
 
 export function codexHasInlineTable(text: string): boolean {
   let current: string[] = [];
+  let multiline: MultilineString = null;
   for (const line of text.split(/\r?\n/)) {
+    const startedInMultiline = multiline !== null;
+    multiline = scanMultilineString(line, multiline);
+    if (startedInMultiline) continue;
     const header = tomlHeaderPath(line);
     if (header) {
       current = header;
@@ -200,6 +302,7 @@ export function codexHasInlineTable(text: string): boolean {
     const equals = findUnquotedEquals(trimmed);
     if (equals < 0) continue;
     const key = splitTomlKey(trimmed.slice(0, equals));
+    if (!key) continue;
     if (current.length === 0 && key.length === 1 && key[0] === "mcp_servers") return true;
   }
   return false;
@@ -207,7 +310,11 @@ export function codexHasInlineTable(text: string): boolean {
 
 export function codexHasDottedKey(text: string, name: string): boolean {
   let current: string[] = [];
+  let multiline: MultilineString = null;
   for (const line of text.split(/\r?\n/)) {
+    const startedInMultiline = multiline !== null;
+    multiline = scanMultilineString(line, multiline);
+    if (startedInMultiline) continue;
     const header = tomlHeaderPath(line);
     if (header) {
       current = header;
@@ -218,6 +325,7 @@ export function codexHasDottedKey(text: string, name: string): boolean {
     const equals = findUnquotedEquals(trimmed);
     if (equals < 0) continue;
     const key = splitTomlKey(trimmed.slice(0, equals));
+    if (!key) continue;
     const full = [...current, ...key];
     if (full[0] !== "mcp_servers" || full.length < 2 || full[1] !== name) continue;
     if (current.length >= 2 && current[0] === "mcp_servers" && current[1] === name) continue;
