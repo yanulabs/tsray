@@ -215,6 +215,66 @@ describe("MCP tool API regressions", () => {
     });
   }, 60_000);
 
+  it("paginates get_summary_context with offset and a usable cursor", async () => {
+    await withClient(async ({ client }) => {
+      const symbolIds = Array.from(
+        { length: 25 },
+        (_, index) => `sym:missing.ts#Missing${index}`
+      );
+      const request = {
+        symbol_ids: symbolIds,
+        symbol_id: "sym:missing.ts#Extra",
+        include_source: false,
+      };
+      const first = await callJson<{
+        total: number;
+        offset: number;
+        limit: number;
+        next_offset: number | null;
+        returned: number;
+        truncated: boolean;
+        items: Array<{ id: string }>;
+      }>(client, "get_summary_context", request);
+      expect(first).toMatchObject({
+        total: 26,
+        offset: 0,
+        limit: 25,
+        next_offset: 25,
+        returned: 25,
+        truncated: true,
+      });
+      expect(first.items).toHaveLength(25);
+      expect(first.items.some((item) => item.id === "sym:missing.ts#Extra")).toBe(false);
+
+      const second = await callJson<typeof first>(client, "get_summary_context", {
+        ...request,
+        offset: 25,
+      });
+      expect(second).toMatchObject({
+        total: 26,
+        offset: 25,
+        limit: 25,
+        next_offset: null,
+        returned: 1,
+        truncated: false,
+      });
+      expect(second.items.map((item) => item.id)).toEqual(["sym:missing.ts#Extra"]);
+
+      const pastEnd = await callJson<typeof first>(client, "get_summary_context", {
+        ...request,
+        offset: 30,
+      });
+      expect(pastEnd).toMatchObject({
+        total: 26,
+        offset: 30,
+        next_offset: null,
+        returned: 0,
+        truncated: false,
+        items: [],
+      });
+    });
+  }, 60_000);
+
   it("includes standard pagination envelopes on every paginated tool", async () => {
     await withClient(async ({ client }) => {
       const lookup = expectStandardPagination(

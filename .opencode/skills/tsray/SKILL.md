@@ -86,7 +86,7 @@ Parameters below match the registered Zod schemas; aliases are listed explicitly
 | `get_hotspots` | `limit`, `offset`, `module`, `untested_only`, `min_complexity`, `sort_by`, `max_chars`. |
 | `get_function_body` | `symbol_id` or `symbolId`, `source_chars`, `compact`, `max_chars`. Source is explicit. |
 | `list_stale_summaries` | `limit`, `offset`, `module`, `kind`, `max_chars`. Returns a paginated `symbols` envelope. |
-| `get_summary_context` | `symbol_ids` or `symbolIds` (batched, max 25), or `symbol_id` / `symbolId`, `include_source`, `source_chars`, `dependency_limit`, `dependency_offset`, `compact`, `max_chars`. Returns `{ total, offset, limit, next_offset, returned, truncated, items }`; ambiguous items include `candidates`. |
+| `get_summary_context` | `symbol_ids` or `symbolIds` (batched, max 25), or `symbol_id` / `symbolId`, `include_source`, `source_chars`, `dependency_limit`, `dependency_offset`, `offset`, `compact`, `max_chars`. Returns `{ total, offset, limit, next_offset, returned, truncated, items }`; ambiguous items include `candidates`. |
 | `upsert_summaries` | `entries` array: `symbol_id` or `symbolId`, `summary`, `expected_content_hash` or `expectedContentHash` (or `expected_self_hash` + `expected_dep_hash`), `model_id`; `max_chars`. |
 | `get_summary_coverage` | `module`, `compact` (default true), `max_chars`. |
 | `run_tests` | `files` (repo-relative test paths, max 50), `package` (workspace package filter), `timeout_seconds` (default 900), `output_chars`, `max_chars`. |

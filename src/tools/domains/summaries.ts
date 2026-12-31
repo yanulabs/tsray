@@ -73,6 +73,7 @@ export function registerSummaryTools(context: ToolContext): void {
       source_chars: z.number().int().min(0).max(50_000).default(12_000),
       dependency_limit: z.number().int().min(1).max(200).default(25),
       dependency_offset: offsetOptional,
+      offset: offsetOptional,
       compact: compactTrue,
       max_chars: maxCharsOptional,
     },
@@ -85,9 +86,10 @@ export function registerSummaryTools(context: ToolContext): void {
       ];
       if (ids.length === 0) return errorResult({ error: "symbol_ids_required" });
       const uniqueIds = [...new Set(ids)];
+      const page = paginate(uniqueIds, numberArg(args, "offset", 0), 25);
       const includeSource = boolArg(args, "include_source", true);
       const compact = boolArg(args, "compact", true);
-      const items = uniqueIds.slice(0, 25).map((id) => {
+      const items = page.items.map((id) => {
         const resolved = resolveSymbol(snapshot, id);
         if ("error" in resolved) {
           if (resolved.payload.error === "ambiguous_symbol") {
@@ -136,17 +138,10 @@ export function registerSummaryTools(context: ToolContext): void {
           }),
         };
       });
-      const total = uniqueIds.length;
-      const returned = items.length;
-      const truncated = total > returned;
       return jsonResult(
         {
-          total,
-          offset: 0,
-          limit: 25,
-          next_offset: truncated ? returned : null,
-          returned,
-          truncated,
+          ...pageEnvelope(page),
+          returned: items.length,
           items,
         },
         numberArg(args, "max_chars", 60_000)
