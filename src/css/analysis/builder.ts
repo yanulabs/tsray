@@ -4,7 +4,7 @@ import * as csstree from "css-tree";
 import { transform } from "lightningcss";
 import { validateCssBindings } from "../bindings.js";
 import { relativePosix } from "../paths.js";
-import { CSS_RE, PREPROCESSOR_RE, isGeneratedCssFile } from "../resolver.js";
+import { CSS_RE, PREPROCESSOR_RE, isGeneratedCssFile, stripQuery } from "../resolver.js";
 import type {
   CssBindingRecord,
   CssDiagnostic,
@@ -121,9 +121,6 @@ export class CssAnalysisBuilder {
         reason: "unsupported-syntax",
         detail: "css-tree could not parse this stylesheet.",
       });
-      for (const dependency of this.collectImports(absolute, source)) {
-        this.addFile(dependency, allowGenerated);
-      }
       return;
     }
 
@@ -274,28 +271,13 @@ export class CssAnalysisBuilder {
       if (!match) continue;
       const specifier = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
       if (!specifier) continue;
-      const clean = specifier.replace(/[?#].*$/, "");
+      const clean = stripQuery(specifier);
       if (!/\.css$/i.test(clean)) continue;
       if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) continue;
       const resolved = path.resolve(path.dirname(file), clean);
       if (fs.existsSync(resolved)) result.push(resolved);
     }
     return result;
-  }
-
-  private collectImports(file: string, source: string): string[] {
-    let ast: csstree.CssNode;
-    try {
-      ast = csstree.parse(source, {
-        positions: true,
-        parseAtrulePrelude: true,
-        parseRulePrelude: true,
-        parseValue: false,
-      });
-    } catch {
-      return [];
-    }
-    return this.importsFromAst(ast, file);
   }
 
 }

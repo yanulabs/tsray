@@ -22,6 +22,7 @@ import type {
 } from "../types.js";
 import { extractVarRefs } from "../variables.js";
 import {
+  TAILWIND_AT_RULES,
   declarationValue,
   isKeyframes,
   parseSelector,
@@ -145,6 +146,31 @@ export class CssRuleWalker {
     }
   }
 
+  private recordVarRefs(
+    value: string,
+    entry: {
+      ruleId: number;
+      file: string;
+      line: number;
+      selector: string;
+      inVarDefinition: string | null;
+    }
+  ): void {
+    for (const ref of extractVarRefs(value)) {
+      this.state.variables.push({
+        name: ref.name,
+        ruleId: entry.ruleId,
+        file: entry.file,
+        line: entry.line,
+        selector: entry.selector,
+        value,
+        isDefinition: false,
+        hasFallback: ref.hasFallback,
+        inVarDefinition: entry.inVarDefinition,
+      });
+    }
+  }
+
   private collectThemeVariables(
     node: Atrule,
     state: FileState,
@@ -168,19 +194,13 @@ export class CssRuleWalker {
         hasFallback: false,
         inVarDefinition: null,
       });
-      for (const ref of extractVarRefs(value)) {
-        this.state.variables.push({
-          name: ref.name,
-          ruleId: 0,
-          file: state.relative,
-          line: declarationLine,
-          selector: "@theme",
-          value,
-          isDefinition: false,
-          hasFallback: ref.hasFallback,
-          inVarDefinition: child.property,
-        });
-      }
+      this.recordVarRefs(value, {
+        ruleId: 0,
+        file: state.relative,
+        line: declarationLine,
+        selector: "@theme",
+        inVarDefinition: child.property,
+      });
     }
   }
 
@@ -241,14 +261,7 @@ export class CssRuleWalker {
       this.collectThemeVariables(node, state, line, context.lineOffset);
       return;
     }
-    if (
-      name === "tailwind" ||
-      name === "apply" ||
-      name === "utility" ||
-      name === "custom-variant" ||
-      name === "variant" ||
-      name === "source"
-    ) {
+    if (TAILWIND_AT_RULES.has(name)) {
       return;
     }
 
@@ -468,33 +481,21 @@ export class CssRuleWalker {
             hasFallback: false,
             inVarDefinition: null,
           });
-          for (const ref of extractVarRefs(value)) {
-            this.state.variables.push({
-              name: ref.name,
-              ruleId: rule.id,
-              file: state.relative,
-              line,
-              selector: selectorText,
-              value,
-              isDefinition: false,
-              hasFallback: ref.hasFallback,
-              inVarDefinition: property,
-            });
-          }
+          this.recordVarRefs(value, {
+            ruleId: rule.id,
+            file: state.relative,
+            line,
+            selector: selectorText,
+            inVarDefinition: property,
+          });
         } else {
-          for (const ref of extractVarRefs(value)) {
-            this.state.variables.push({
-              name: ref.name,
-              ruleId: rule.id,
-              file: state.relative,
-              line,
-              selector: selectorText,
-              value,
-              isDefinition: false,
-              hasFallback: ref.hasFallback,
-              inVarDefinition: null,
-            });
-          }
+          this.recordVarRefs(value, {
+            ruleId: rule.id,
+            file: state.relative,
+            line,
+            selector: selectorText,
+            inVarDefinition: null,
+          });
         }
       }
     }

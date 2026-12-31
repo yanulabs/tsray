@@ -239,10 +239,7 @@ function visitSelectorList(
  */
 export function extractClasses(selector: Selector, inModule: boolean): CssClassBinding[] {
   const out: CssClassBinding[] = [];
-  const list = csstree.parse(csstree.generate(selector), {
-    context: "selectorList",
-  }) as SelectorList;
-  visitSelectorList(list, inModule, out);
+  visitSelector(selector, inModule, out);
 
   // Deduplicate repeated class names while preserving selector order.
   const seen = new Set<string>();

@@ -43,7 +43,7 @@ export function isPreprocessorSpecifier(specifier: string): boolean {
   return PREPROCESSOR_RE.test(stripQuery(specifier));
 }
 
-function stripQuery(specifier: string): string {
+export function stripQuery(specifier: string): string {
   return specifier.replace(/[?#].*$/, "");
 }
 

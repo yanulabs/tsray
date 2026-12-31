@@ -394,6 +394,23 @@ function normalizeClass(name: string): string {
   return name.startsWith(".") ? name.slice(1) : name;
 }
 
+function toClassImpact(rule: CssAnalysis["rules"][number]): CssClassImpact {
+  return {
+    id: rule.id,
+    file: rule.file,
+    line: rule.line,
+    selector: rule.selector,
+    specificity: [
+      rule.specificity.id,
+      rule.specificity.class,
+      rule.specificity.type,
+    ],
+    layer: rule.layer,
+    media: rule.mediaQuery,
+    is_module: rule.isModule,
+  };
+}
+
 export function resolveCssImpact(
   analysis: CssAnalysis,
   symbol: string,
@@ -414,20 +431,7 @@ export function resolveCssImpact(
       kind: "id",
       rules: analysis.rules
         .filter((rule) => matchesCssFile(rule.file, file) && selectorMatches(rule.selector, symbol))
-        .map((rule) => ({
-          id: rule.id,
-          file: rule.file,
-          line: rule.line,
-          selector: rule.selector,
-          specificity: [
-            rule.specificity.id,
-            rule.specificity.class,
-            rule.specificity.type,
-          ],
-          layer: rule.layer,
-          media: rule.mediaQuery,
-          is_module: rule.isModule,
-        })),
+        .map(toClassImpact),
     };
   }
 
@@ -438,20 +442,7 @@ export function resolveCssImpact(
         matchesCssFile(rule.file, file) &&
         rule.classes.some((binding) => classNamesMatch(binding.name, className))
     )
-    .map((rule) => ({
-      id: rule.id,
-      file: rule.file,
-      line: rule.line,
-      selector: rule.selector,
-      specificity: [
-        rule.specificity.id,
-        rule.specificity.class,
-        rule.specificity.type,
-      ] as [number, number, number],
-      layer: rule.layer,
-      media: rule.mediaQuery,
-      is_module: rule.isModule,
-    }));
+    .map(toClassImpact);
 
   // Global bindings have no target file; they apply to a plain stylesheet (or
   // :global rule) when the file filter matches a rule defining this class.
