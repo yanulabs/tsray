@@ -27,7 +27,7 @@ export function applyMcpConfig(
       if (!configured) {
         return { path: file, format: location.format, before, after: before, changed: false, result: "not_configured" };
       }
-      const after = `${removeCodexBlocks(before, name).trimEnd()}${before.trim() ? "\n" : ""}`;
+      const after = `${removeCodexBlocks(before, name, file).trimEnd()}${before.trim() ? "\n" : ""}`;
       if (after.trim()) parseTomlConfig(after, file);
       if (!options.dryRun) writeAtomicText(file, after, fileMode(file));
       return { path: file, format: location.format, before, after, changed: true, result: "removed" };
