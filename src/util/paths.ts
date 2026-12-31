@@ -149,6 +149,13 @@ export function isTestTsconfigPath(configPath: string): boolean {
   return /^tsconfig\.(?:test|spec|vitest|jest)\.json$/.test(base);
 }
 
+export interface WorkspaceConfigFilterOptions {
+  includeTestConfigs?: boolean;
+  exclude?: readonly string[];
+  /** Apply workspace package ownership rules. Defaults to true. */
+  workspaceScope?: boolean;
+}
+
 function discoverSiblingTestConfigs(primaryTsconfigPath: string): string[] {
   const directory = path.dirname(primaryTsconfigPath);
   const found: string[] = [];
@@ -230,7 +237,39 @@ function isWorkspaceOwnedConfig(
   }
 }
 
-function discoverWorkspaceConfigs(root: string): string[] {
+/**
+ * Shared tsconfig visibility filter for workspace discovery and diff
+ * validation: applies config excludes, test-config opt-out, and workspace
+ * package ownership rules consistently.
+ */
+export function createWorkspaceConfigFilter(
+  root: string,
+  options: WorkspaceConfigFilterOptions = {}
+): (file: string) => boolean {
+  const rootAbs = path.resolve(root);
+  const patterns = readWorkspacePatterns(rootAbs);
+  const belongsToPackage =
+    patterns && patterns.length > 0 ? workspacePackageMatcher(patterns) : null;
+  const includeTestConfigs = options.includeTestConfigs !== false;
+  const workspaceScope = options.workspaceScope !== false;
+  const exclusions = [...DEFAULT_EXCLUDES, ...(options.exclude ?? [])];
+  return (file: string): boolean => {
+    const absolute = path.resolve(rootAbs, file);
+    const basename = path.basename(absolute);
+    if (!basename.startsWith("tsconfig") || !basename.endsWith(".json")) return false;
+    const relative = path.relative(rootAbs, absolute);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return false;
+    const posix = toPosix(relative);
+    if (matchesAny(exclusions, posix)) return false;
+    if (!includeTestConfigs && isTestTsconfigPath(absolute)) return false;
+    if (workspaceScope && belongsToPackage && !isWorkspaceOwnedConfig(rootAbs, absolute, belongsToPackage)) {
+      return false;
+    }
+    return true;
+  };
+}
+
+function discoverWorkspaceConfigs(root: string, config: TsrayConfig): string[] {
   const results = ts.sys.readDirectory(
     root,
     [".json"],
@@ -238,11 +277,13 @@ function discoverWorkspaceConfigs(root: string): string[] {
     ["**/tsconfig.json", "**/tsconfig.*.json"],
     12
   );
-  const configs = results.filter((file) => path.basename(file).startsWith("tsconfig"));
-  const patterns = readWorkspacePatterns(root);
-  if (!patterns || patterns.length === 0) return configs;
-  const belongsToPackage = workspacePackageMatcher(patterns);
-  return configs.filter((file) => isWorkspaceOwnedConfig(root, file, belongsToPackage));
+  const isWorkspaceConfig = createWorkspaceConfigFilter(root, {
+    includeTestConfigs: config.includeTestConfigs,
+    exclude: config.exclude,
+  });
+  return results
+    .map((file) => path.resolve(file))
+    .filter((file) => isWorkspaceConfig(file));
 }
 
 /**
@@ -286,18 +327,21 @@ export function resolveProject(
 
   const config = loadConfig(root);
   const configSet = new Set<string>();
+  const addConfig = (configPath: string): void => {
+    configSet.add(path.resolve(configPath));
+  };
 
-  if (primaryTsconfigPath) configSet.add(primaryTsconfigPath);
+  if (primaryTsconfigPath) addConfig(primaryTsconfigPath);
 
   if (primaryTsconfigPath) {
     for (const reference of configReferences(primaryTsconfigPath, new Set())) {
-      configSet.add(reference);
+      addConfig(reference);
     }
     if (!options.tsconfig && config.includeTestConfigs) {
       for (const sibling of discoverSiblingTestConfigs(primaryTsconfigPath)) {
-        configSet.add(sibling);
+        addConfig(sibling);
         for (const reference of configReferences(sibling, new Set())) {
-          configSet.add(reference);
+          addConfig(reference);
         }
       }
     }
@@ -306,17 +350,17 @@ export function resolveProject(
   for (const extraProject of config.projects) {
     const resolved = resolveReferencedTsconfig(path.resolve(root, extraProject));
     if (!resolved) continue;
-    configSet.add(resolved);
+    addConfig(resolved);
     for (const reference of configReferences(resolved, new Set())) {
-      configSet.add(reference);
+      addConfig(reference);
     }
   }
 
   if (!primaryTsconfigPath || options.workspace || isWorkspaceRoot(root)) {
-    for (const discovered of discoverWorkspaceConfigs(root)) {
+    for (const discovered of discoverWorkspaceConfigs(root, config)) {
       // Prefer leaf project configs. Solution roots are followed through references.
-      configSet.add(discovered);
-      for (const reference of configReferences(discovered, new Set())) configSet.add(reference);
+      addConfig(discovered);
+      for (const reference of configReferences(discovered, new Set())) addConfig(reference);
     }
   }
 
@@ -395,11 +439,8 @@ export function readPackageEntrypoints(root: string): string[] {
     const declarationStripped = relative.replace(/\.d\.(mts|cts|ts)$/, "");
     const withoutExtension = declarationStripped.replace(/\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$/, "");
     const extensionPattern = `${withoutExtension}.{ts,tsx,mts,cts,js,jsx,mjs,cjs}`;
-    const candidatesToCheck = [relative, extensionPattern];
-    for (const candidateToCheck of candidatesToCheck) {
-      if (!candidateToCheck.includes("*") && fs.existsSync(path.join(root, candidateToCheck))) {
-        patterns.add(toPosix(candidateToCheck));
-      }
+    if (fs.existsSync(path.join(root, relative))) {
+      patterns.add(toPosix(relative));
     }
     patterns.add(extensionPattern);
   };
