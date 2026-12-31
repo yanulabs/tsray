@@ -74,16 +74,18 @@ export class CssAnalysisService {
         auditGlobalClasses: false,
       });
       const tracked = new Set<string>();
-      for (const extra of extras) {
+      const track = (file: string): void => {
         tracked.add(
-          path.isAbsolute(extra)
-            ? path.resolve(extra)
-            : path.resolve(this.source.root, extra)
+          path.isAbsolute(file)
+            ? path.resolve(file)
+            : path.resolve(this.source.root, file)
         );
-      }
-      for (const file of analysis.files) {
-        tracked.add(path.resolve(this.source.root, file));
-      }
+      };
+      for (const extra of extras) track(extra);
+      for (const file of analysis.files) track(file);
+      // Skipped files (parse failures, missing extras) are not watched, so
+      // track them too: fixing or creating one must invalidate the cache.
+      for (const skipped of analysis.skippedFiles) track(skipped.file);
       const fileSignatures = new Map<string, string>();
       for (const file of tracked) {
         fileSignatures.set(file, statSignature(file));
