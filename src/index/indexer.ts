@@ -5,12 +5,19 @@ import { computeGraphHashes, findDirectedCycles } from "./hasher.js";
 import { indexProject } from "./indexer/project-indexer.js";
 import { canonicalPath } from "./indexer/symbol-utils.js";
 import { ProjectCacheHasher } from "./indexer/cache-hasher.js";
+import { serializeAccumulator } from "./indexer/serialize.js";
 import {
   createAccumulator,
   mergeProjectEntry,
 } from "./indexer/project-accumulator.js";
-import { createLanguageService } from "./indexer/language-service.js";
+import {
+  createLanguageService,
+  createLanguageServiceDocumentRegistry,
+  isTypeScriptDefaultLibFile,
+} from "./indexer/language-service.js";
 import { resolveProjectEntries } from "./indexer/project-resolver.js";
+import { createEdgeCollector } from "./indexer/project-edge-collector.js";
+import { propagateModuleScopeReferenceEdges } from "./indexer/project-edge-propagation.js";
 import { loadProjects } from "./indexer/project-loader.js";
 import {
   indexProjectsInParallel,
@@ -44,7 +51,7 @@ import {
   toPosix,
 } from "../util/paths.js";
 
-const DEPENDENCY_CACHE_FILES = new Set([
+export const DEPENDENCY_CACHE_FILES = new Set([
   "package.json",
   "pnpm-workspace.yaml",
   "pnpm-lock.yaml",
@@ -61,15 +68,16 @@ export class TsReactIndexer {
   tsconfigPath: string;
   tsconfigPaths: string[];
   readonly workspace: boolean;
+  workspaceScope: boolean;
   readonly allowErrors: boolean;
   private readonly parallel: boolean;
-  private readonly resolveOptions: { tsconfig?: string; workspace?: boolean };
+  private readonly resolveOptions: { tsconfig?: string; workspace?: boolean; workspaceScope?: boolean };
   config: ReturnType<typeof resolveProject>["config"];
   readonly typescriptVersion = ts.version;
 
   private parsedProjects: ParsedProject[] = [];
   private activeProjects: ParsedProject[] = [];
-  private readonly documentRegistry = ts.createDocumentRegistry();
+  private documentRegistry = createLanguageServiceDocumentRegistry();
   private fileList: string[] = [];
   private fileSet = new Set<string>();
   private readonly fileVersions = new Map<string, number>();
@@ -95,9 +103,13 @@ export class TsReactIndexer {
       this.tsconfigPath = bootstrap.tsconfigPath;
       this.tsconfigPaths = bootstrap.tsconfigPaths;
       this.workspace = bootstrap.workspace;
+      this.workspaceScope = bootstrap.workspaceScope;
       this.allowErrors = options.allowErrors ?? true;
       this.parallel = options.parallel ?? false;
-      this.resolveOptions = { workspace: bootstrap.workspace };
+      this.resolveOptions = {
+        workspace: bootstrap.workspace,
+        workspaceScope: bootstrap.workspaceScope,
+      };
       this.config = bootstrap.config;
       this.parsedProjects = bootstrap.projects;
       this.activeProjects = bootstrap.projects.filter((project) => project.ownedFiles.length > 0);
@@ -118,13 +130,15 @@ export class TsReactIndexer {
     this.tsconfigPath = resolved.primaryTsconfigPath;
     this.tsconfigPaths = resolved.tsconfigPaths;
     this.workspace = resolved.workspace;
+    this.workspaceScope = resolved.workspaceScope;
     this.allowErrors = options.allowErrors ?? resolved.workspace;
     this.parallel = options.parallel ?? true;
     this.resolveOptions = {
       tsconfig: options.tsconfig,
       workspace: options.workspace,
+      workspaceScope: options.workspaceScope,
     };
-    this.config = resolved.config;
+    this.config = { ...resolved.config, workspaceScope: resolved.workspaceScope };
     this.projectCache = options.projectCache ?? null;
     this.cacheHasher = new ProjectCacheHasher(
       this.root,
@@ -182,6 +196,7 @@ export class TsReactIndexer {
       tsconfigPath: this.tsconfigPath,
       tsconfigPaths: this.tsconfigPaths,
       workspace: this.workspace,
+      workspaceScope: this.workspaceScope,
       config: this.config,
       projects: this.activeProjects,
       packageEntrypoints: this.packageEntrypoints,
@@ -244,16 +259,15 @@ export class TsReactIndexer {
     const project = this.activeProjects.find((candidate) => candidate.path === configPath);
     if (!project) throw new Error(`Project is not assigned to this worker: ${configPath}`);
     const accumulator = this.indexProjectLocal(project, fullDiagnostics);
-    return {
-      projectPath: project.path,
-      symbols: [...accumulator.symbols],
-      edges: accumulator.edges,
-      fileImports: accumulator.fileImports,
-      files: [...accumulator.files],
-      warnings: accumulator.warnings,
-      prodErrors: accumulator.prodErrors,
-      modules: [...accumulator.modules],
-    };
+    const result = serializeAccumulator(accumulator, project.path);
+    // Workers process each project once; drop per-project text and diagnostic
+    // caches immediately while keeping shared TypeScript lib snapshots.
+    for (const key of [...this.scriptSnapshots.keys()]) {
+      if (!isTypeScriptDefaultLibFile(key)) this.scriptSnapshots.delete(key);
+    }
+    this.diagnosticsCache.clear();
+    this.sourceHashCache.clear();
+    return result;
   }
 
   getLastSnapshot(): IndexSnapshot | null {
@@ -275,12 +289,16 @@ export class TsReactIndexer {
         const resolved = resolveProject(this.root, this.resolveOptions);
         this.tsconfigPath = resolved.primaryTsconfigPath;
         this.tsconfigPaths = resolved.tsconfigPaths;
-        this.config = resolved.config;
+        this.workspaceScope = resolved.workspaceScope;
+        this.config = { ...resolved.config, workspaceScope: resolved.workspaceScope };
       } catch {
-        this.config = loadConfig(this.root);
+        const config = loadConfig(this.root);
+        this.config = { ...config, workspaceScope: this.workspaceScope };
       }
       this.dependencyIndex = null;
       this.projectEntryCache.clear();
+      this.scriptSnapshots.clear();
+      this.documentRegistry = createLanguageServiceDocumentRegistry();
       this.loadProjects();
       this.packageEntrypoints = this.collectPackageEntrypoints();
       this.diagnosticsCache.clear();
@@ -293,8 +311,12 @@ export class TsReactIndexer {
     }
 
     let membershipChanged = false;
+    let dependencyChanged = false;
     for (const changed of changedFiles) {
-      if (DEPENDENCY_CACHE_FILES.has(path.basename(changed))) this.dependencyIndex = null;
+      if (DEPENDENCY_CACHE_FILES.has(path.basename(changed))) {
+        this.dependencyIndex = null;
+        dependencyChanged = true;
+      }
       const absolute = canonicalPath(changed);
       if (fs.existsSync(absolute) && isSourceFile(absolute)) {
         const relative = toPosix(path.relative(this.root, absolute));
@@ -315,22 +337,68 @@ export class TsReactIndexer {
       }
     }
 
+    if (dependencyChanged) {
+      // External declaration files use version "0" and must be re-read when
+      // dependencies change; cached diagnostics may also be stale.
+      this.scriptSnapshots.clear();
+      this.diagnosticsCache.clear();
+      this.documentRegistry = createLanguageServiceDocumentRegistry();
+    }
+
+    if (this.dirtyFiles.size > 0 && this.projectEntryCache.size > 0) {
+      const projectsByPath = new Map(
+        this.parsedProjects.map((project) => [project.path, project])
+      );
+      for (const [projectPath, entry] of this.projectEntryCache) {
+        if (!entry.sourceManifest) continue;
+        const project = projectsByPath.get(projectPath);
+        if (!project) continue;
+        const affected = project.ownedFiles.some(
+          (file) =>
+            this.dirtyFiles.has(file) ||
+            this.dirtyFiles.has(path.resolve(file)) ||
+            this.dirtyFiles.has(canonicalPath(file))
+        );
+        if (affected) {
+          this.projectEntryCache.set(projectPath, { ...entry, sourceManifest: undefined });
+        }
+      }
+    }
+
     if (membershipChanged) {
       this.dependencyIndex = null;
       this.loadProjects();
       this.packageEntrypoints = this.collectPackageEntrypoints();
     }
 
-    // Type errors can surface in direct importers after a dependency changes.
+    // Type errors can surface in transitive importers after a dependency
+    // changes. Propagate through the full reverse import graph, independent of
+    // the order fileImports happen to be stored in.
     if (this.lastSnapshot) {
+      const reverseImports = new Map<string, Set<string>>();
       for (const edge of this.lastSnapshot.fileImports) {
-        const from = path.resolve(this.root, edge.fromFile);
-        const to = path.resolve(this.root, edge.toFile);
-        if (this.dirtyFiles.has(to) && !this.dirtyFiles.has(from)) {
-          this.fileVersions.set(from, (this.fileVersions.get(from) ?? 0) + 1);
-          this.scriptSnapshots.delete(from);
-          this.dirtyFiles.add(from);
-          this.diagnosticsCache.delete(from);
+        const from = canonicalPath(path.resolve(this.root, edge.fromFile));
+        const to = canonicalPath(path.resolve(this.root, edge.toFile));
+        if (from === to) continue;
+        let importers = reverseImports.get(to);
+        if (!importers) {
+          importers = new Set();
+          reverseImports.set(to, importers);
+        }
+        importers.add(from);
+      }
+      const queue = [...this.dirtyFiles];
+      const propagated = new Set(this.dirtyFiles);
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        for (const importer of reverseImports.get(current) ?? []) {
+          if (propagated.has(importer)) continue;
+          propagated.add(importer);
+          this.fileVersions.set(importer, (this.fileVersions.get(importer) ?? 0) + 1);
+          this.scriptSnapshots.delete(importer);
+          this.dirtyFiles.add(importer);
+          this.diagnosticsCache.delete(importer);
+          queue.push(importer);
         }
       }
     }
@@ -351,6 +419,12 @@ export class TsReactIndexer {
     this.dirtyFiles.clear();
 
     const { symbols, edges, fileImports, files, modules: moduleSet, warnings, prodErrors } = accumulator;
+    const { addEdge } = createEdgeCollector({
+      symbols,
+      edges,
+      seenEdges: accumulator.seenEdges,
+    });
+    propagateModuleScopeReferenceEdges(edges, fileImports, addEdge);
     const validEdges = edges.filter((edge) => symbols.has(edge.toId));
     edges.length = 0;
     edges.push(...validEdges);
@@ -423,7 +497,8 @@ export class TsReactIndexer {
         files,
         fileImports,
         moduleCycles,
-        moduleSet
+        moduleSet,
+        this.workspaceScope
       ),
     };
 
@@ -445,6 +520,9 @@ export class TsReactIndexer {
         projectEntryCache: this.projectEntryCache,
         dependencyIndex: this.dependencyIndex,
         cacheHasher: this.cacheHasher,
+        config: this.config,
+        packageEntrypoints: this.packageEntrypoints,
+        dirtyFiles: this.dirtyFiles,
         runProjects: (projects, diagnostics) =>
           this.runProjects(projects, diagnostics),
         indexProjectLocal: (project, diagnostics) =>
@@ -475,16 +553,7 @@ export class TsReactIndexer {
     const results = new Map<string, SerializedProjectIndex>();
     for (const project of projects) {
       const accumulator = this.indexProjectLocal(project, fullDiagnostics);
-      results.set(project.path, {
-        projectPath: project.path,
-        symbols: [...accumulator.symbols],
-        edges: accumulator.edges,
-        fileImports: accumulator.fileImports,
-        files: [...accumulator.files],
-        warnings: accumulator.warnings,
-        prodErrors: accumulator.prodErrors,
-        modules: [...accumulator.modules],
-      });
+      results.set(project.path, serializeAccumulator(accumulator, project.path));
     }
     return { results, workersSpawned: 0 };
   }

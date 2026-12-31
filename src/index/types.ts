@@ -133,7 +133,18 @@ export interface ProjectIndexMetrics {
 }
 
 /** Stored project-cache format version; also used as the input-hash domain version. */
-export const PROJECT_CACHE_VERSION = 6;
+export const PROJECT_CACHE_VERSION = 8;
+
+/**
+ * Stat-based source manifest stored with a cached project entry. It lets a
+ * warm run reuse content hashes when file lists, sizes, mtimes, TypeScript
+ * environment, and configuration are unchanged, without reading source bytes.
+ */
+export interface ProjectSourceManifest {
+  staticFingerprint: string;
+  files: Array<[string, number, number, number]>;
+  sourceHashes: Array<[string, string]>;
+}
 
 export interface ProjectCacheEntry {
   cacheVersion: typeof PROJECT_CACHE_VERSION;
@@ -148,6 +159,7 @@ export interface ProjectCacheEntry {
   warnings: DiagnosticWarning[];
   prodErrors: DiagnosticWarning[];
   modules: string[];
+  sourceManifest?: ProjectSourceManifest;
 }
 
 export interface ProjectCacheProvider {
@@ -298,6 +310,11 @@ export interface TsrayConfig {
   projects: string[];
   /** Whether to auto-discover sibling test tsconfigs (e.g. tsconfig.test.json). */
   includeTestConfigs: boolean;
+  /**
+   * Scope workspace discovery to packages declared by pnpm-workspace.yaml or
+   * package.json#workspaces. Defaults to true; false restores full discovery.
+   */
+  workspaceScope: boolean;
   /** Optional project name override. */
   projectId?: string;
   summaries: {
@@ -316,5 +333,7 @@ export interface ResolvedProject {
   tsconfigPaths: string[];
   primaryTsconfigPath: string;
   workspace: boolean;
+  /** Effective workspace discovery scope after CLI, env, and config precedence. */
+  workspaceScope: boolean;
   config: TsrayConfig;
 }

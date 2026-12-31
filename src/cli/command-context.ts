@@ -38,6 +38,7 @@ export function createContext(target: string, values: CliValues): Context {
   const indexerOptions: IndexerOptions = {
     tsconfig: stringValue(values.tsconfig),
     workspace: boolValue(values.workspace),
+    workspaceScope: boolValue(values["all-configs"]) ? false : undefined,
     allowErrors: allowErrorsValue(values),
   };
   const indexer = new TsReactIndexer(target, indexerOptions);

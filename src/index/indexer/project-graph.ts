@@ -8,17 +8,27 @@ export function buildProjectDependencies(
 ): Map<string, Set<string>> {
     const active = new Set(activeProjects.map((project) => project.path));
     const projectsByDirectory = new Map<string, string[]>();
+    const ownerByFile = new Map<string, string>();
     for (const project of activeProjects) {
       const directory = path.dirname(project.path);
       const list = projectsByDirectory.get(directory) ?? [];
       list.push(project.path);
       projectsByDirectory.set(directory, list);
+      for (const file of project.ownedFiles) {
+        ownerByFile.set(path.resolve(file), project.path);
+      }
     }
     const result = new Map<string, Set<string>>();
     for (const project of activeProjects) {
       const upstream = new Set<string>();
       for (const reference of project.references) {
         if (active.has(reference)) upstream.add(reference);
+      }
+      const owned = new Set(project.ownedFiles.map((file) => path.resolve(file)));
+      for (const file of project.programFiles) {
+        if (owned.has(path.resolve(file))) continue;
+        const owner = ownerByFile.get(path.resolve(file));
+        if (owner && owner !== project.path) upstream.add(owner);
       }
       for (const local of dependencies.localDependencies(project.path)) {
         for (const dependency of projectsByDirectory.get(local.directory) ?? []) {
