@@ -735,6 +735,51 @@ describe("CSS PR #93 regressions", () => {
       ".a :global(.card)",
     ]);
   });
+
+  it("applies absolute file filters consistently across rules, variables, and bindings", () => {
+    withIndexedProject(
+      {
+        "src/A.module.css": `:root { --brand: red; }
+.root { color: red; }
+#hero { color: pink; }
+`,
+        "src/B.module.css": `:root { --brand: blue; }
+.root { color: blue; }
+#hero { color: purple; }
+`,
+        "src/App.tsx": `import a from "./A.module.css";
+import b from "./B.module.css";
+export function App() {
+  return <div className={a.root}><span className={b.root} /></div>;
+}
+`,
+      },
+      (analysis) => {
+        const absoluteA = path.join(analysis.root, "src/A.module.css");
+
+        const classImpact = resolveCssImpact(analysis, ".root", absoluteA);
+        expect(classImpact.rules).toHaveLength(1);
+        expect(classImpact.rules?.[0]?.file).toBe("src/A.module.css");
+        expect(classImpact.components).toHaveLength(1);
+        expect(classImpact.components?.[0]?.target_css_file).toBe(
+          "src/A.module.css"
+        );
+
+        const idImpact = resolveCssImpact(analysis, "#hero", absoluteA);
+        expect(idImpact.rules).toHaveLength(1);
+        expect(idImpact.rules?.[0]?.file).toBe("src/A.module.css");
+
+        const variableImpact = resolveCssImpact(analysis, "--brand", absoluteA);
+        expect(variableImpact.definitions).toHaveLength(1);
+        expect(variableImpact.definitions?.[0]?.file).toBe("src/A.module.css");
+
+        const cascade = resolveCascade(analysis, ".root", "color", absoluteA);
+        expect(cascade.color).toHaveLength(1);
+        expect(cascade.color?.[0]?.file).toBe("src/A.module.css");
+        expect(cascade.color?.[0]?.value).toBe("red");
+      }
+    );
+  });
 });
 
 describe("CSS issue #80 item 7 regressions", () => {

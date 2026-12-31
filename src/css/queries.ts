@@ -265,7 +265,7 @@ export function resolveCascade(
   const requestedProperty = property ? normalizePropertyName(property) : undefined;
 
   for (const rule of analysis.rules) {
-    if (!matchesCssFile(rule.file, file)) continue;
+    if (!matchesCssFile(rule.file, file, analysis.root)) continue;
     if (!subjectMatches(rule.selector, selectorQuery)) continue;
     for (const declaration of rule.declarations) {
       const declarationProperty = normalizePropertyName(declaration.property);
@@ -374,7 +374,7 @@ function toVariableImpact(
       (variable) =>
         variable.name === name &&
         variable.isDefinition === definitions &&
-        matchesCssFile(variable.file, file)
+        matchesCssFile(variable.file, file, analysis.root)
     )
     .map((variable) => ({
       name: variable.name,
@@ -428,7 +428,11 @@ export function resolveCssImpact(
       symbol,
       kind: "id",
       rules: analysis.rules
-        .filter((rule) => matchesCssFile(rule.file, file) && selectorMatches(rule.selector, symbol))
+        .filter(
+          (rule) =>
+            matchesCssFile(rule.file, file, analysis.root) &&
+            selectorMatches(rule.selector, symbol)
+        )
         .map(toClassImpact),
     };
   }
@@ -437,7 +441,7 @@ export function resolveCssImpact(
   const rules = analysis.rules
     .filter(
       (rule) =>
-        matchesCssFile(rule.file, file) &&
+        matchesCssFile(rule.file, file, analysis.root) &&
         rule.classes.some((binding) => classNamesMatch(binding.name, className))
     )
     .map(toClassImpact);
