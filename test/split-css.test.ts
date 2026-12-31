@@ -1,5 +1,20 @@
+import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { collectRuntimeIssues } from "../src/css/runtime-check-dom.js";
+import type { ExtractContext } from "../src/css/tsx/types.js";
+import {
+  extractArrayLiteralExpression,
+  extractBinaryExpression,
+  extractCallExpression,
+  extractConditionalExpression,
+  extractElementAccessExpression,
+  extractFromExpression,
+  extractIdentifierExpression,
+  extractObjectLiteralExpression,
+  extractPropertyAccessExpression,
+  extractStringLiteralExpression,
+  extractTemplateExpression,
+} from "../src/css/tsx/extractor.js";
 import {
   formatRuntimeError,
   launchRuntimeBrowser,
@@ -671,5 +686,506 @@ describe("runtime-check DOM script", () => {
     } finally {
       dom.restore();
     }
+  });
+});
+
+function parseTsx(text: string): ts.SourceFile {
+  return ts.createSourceFile(
+    "/virtual/sample.tsx",
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX
+  );
+}
+
+function findFirst<T extends ts.Node>(
+  sourceFile: ts.SourceFile,
+  predicate: (node: ts.Node) => node is T
+): T {
+  let found: T | undefined;
+  const visit = (node: ts.Node): void => {
+    if (!found && predicate(node)) {
+      found = node;
+      return;
+    }
+    if (!found) ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  if (!found) throw new Error("expected node not found");
+  return found;
+}
+
+function singleExpression(text: string): {
+  sourceFile: ts.SourceFile;
+  expression: ts.Expression;
+} {
+  const sourceFile = parseTsx(text);
+  const statement = sourceFile.statements[0]!;
+  if (!ts.isExpressionStatement(statement)) {
+    throw new Error("expected expression statement");
+  }
+  return { sourceFile, expression: statement.expression };
+}
+
+const EMPTY_TYPE = {
+  isStringLiteral: () => false,
+  isUnion: () => false,
+} as unknown as ts.Type;
+
+function unionType(values: string[]): ts.Type {
+  return {
+    isStringLiteral: () => false,
+    isUnion: () => true,
+    types: values.map((value) => ({
+      isStringLiteral: () => true,
+      value,
+      flags: 0,
+    })),
+  } as unknown as ts.Type;
+}
+
+function createExtractionContext(
+  overrides: Partial<ExtractContext> = {}
+): ExtractContext {
+  const checker = {
+    getTypeAtLocation: () => EMPTY_TYPE,
+    getSymbolAtLocation: () => undefined,
+  } as unknown as ts.TypeChecker;
+  return {
+    sourceFile: parseTsx(""),
+    checker,
+    root: "/repo",
+    tsFile: "src/Component.tsx",
+    project: {} as ExtractContext["project"],
+    moduleImports: new Map(),
+    namedModuleImports: new Map(),
+    bindings: [],
+    resolvingVariables: new Set(),
+    ...overrides,
+  };
+}
+
+const LINE = 7;
+const COMPONENT = "Component";
+
+describe("CSS TSX expression extraction units", () => {
+  it("extracts string and template literal expressions", () => {
+    const sourceFile = parseTsx('"one two";\n`three four`;');
+    const stringExpression = (
+      sourceFile.statements[0] as ts.ExpressionStatement
+    ).expression as ts.StringLiteral;
+    const templateExpression = (
+      sourceFile.statements[1] as ts.ExpressionStatement
+    ).expression as ts.NoSubstitutionTemplateLiteral;
+    const context = createExtractionContext();
+    extractStringLiteralExpression(stringExpression, context, LINE, COMPONENT);
+    extractStringLiteralExpression(templateExpression, context, LINE, COMPONENT);
+    expect(context.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "one",
+        resolutionKind: "static",
+      },
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "two",
+        resolutionKind: "static",
+      },
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "three",
+        resolutionKind: "static",
+      },
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "four",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const template = singleExpression("`prefix-${value}-suffix`;");
+    const templateContext = createExtractionContext();
+    extractTemplateExpression(
+      template.expression as ts.TemplateExpression,
+      templateContext,
+      LINE,
+      COMPONENT
+    );
+    expect(templateContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "prefix-*-suffix",
+        resolutionKind: "dynamic-unresolved",
+      },
+    ]);
+  });
+
+  it("extracts binary logical and concatenation expressions", () => {
+    const sourceFile = parseTsx(
+      [
+        'flag && "shown";',
+        '"left" || "right";',
+        '"q" ?? "fallback";',
+        '"day-" + modifier;',
+        "1 - 2;",
+      ].join("\n")
+    );
+    const context = createExtractionContext();
+    for (const statement of sourceFile.statements) {
+      extractBinaryExpression(
+        (statement as ts.ExpressionStatement).expression as ts.BinaryExpression,
+        context,
+        LINE,
+        COMPONENT
+      );
+    }
+    expect(
+      context.bindings.map((binding) => [
+        binding.className,
+        binding.resolutionKind,
+      ])
+    ).toEqual([
+      ["shown", "static"],
+      ["left", "static"],
+      ["right", "static"],
+      ["q", "static"],
+      ["fallback", "static"],
+      ["day-*", "dynamic-unresolved"],
+    ]);
+  });
+
+  it("extracts identifier imports, module objects, and local variables", () => {
+    const named = singleExpression("theme;").expression as ts.Identifier;
+    const namedContext = createExtractionContext({
+      namedModuleImports: new Map([
+        [
+          "theme",
+          { targetCssFile: "src/theme.module.css", className: "theme-root" },
+        ],
+      ]),
+    });
+    extractIdentifierExpression(named, namedContext, LINE, COMPONENT);
+    expect(namedContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/theme.module.css",
+        className: "theme-root",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const moduleObject = singleExpression("styles;").expression as ts.Identifier;
+    const moduleContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+    });
+    extractIdentifierExpression(moduleObject, moduleContext, LINE, COMPONENT);
+    expect(moduleContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/styles.module.css",
+        className: "*",
+        resolutionKind: "dynamic-unresolved",
+      },
+    ]);
+
+    const localSource = parseTsx('const box = "box-class";\nbox;');
+    const declaration = findFirst(localSource, ts.isVariableDeclaration);
+    const identifiers: ts.Identifier[] = [];
+    const visitIdentifiers = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && node.text === "box") identifiers.push(node);
+      ts.forEachChild(node, visitIdentifiers);
+    };
+    visitIdentifiers(localSource);
+    const reference = identifiers[identifiers.length - 1]!;
+    const localChecker = {
+      getSymbolAtLocation: (node: ts.Node) =>
+        node === reference ? { declarations: [declaration] } : undefined,
+      getTypeAtLocation: () => EMPTY_TYPE,
+    } as unknown as ts.TypeChecker;
+    const localContext = createExtractionContext({ checker: localChecker });
+    extractIdentifierExpression(reference, localContext, LINE, COMPONENT);
+    expect(localContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "box-class",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const guardedContext = createExtractionContext({
+      checker: localChecker,
+      resolvingVariables: new Set([declaration]),
+    });
+    extractIdentifierExpression(reference, guardedContext, LINE, COMPONENT);
+    expect(guardedContext.bindings).toEqual([]);
+  });
+
+  it("extracts property access module and typed literals", () => {
+    const moduleAccess = singleExpression("styles.root;").expression;
+    const moduleContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+    });
+    extractPropertyAccessExpression(
+      moduleAccess as ts.PropertyAccessExpression,
+      moduleContext,
+      LINE,
+      COMPONENT
+    );
+    expect(moduleContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/styles.module.css",
+        className: "root",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const typedAccess = singleExpression("Theme.DARK;").expression;
+    const typedContext = createExtractionContext({
+      checker: {
+        getTypeAtLocation: () => unionType(["dark", "light"]),
+        getSymbolAtLocation: () => undefined,
+      } as unknown as ts.TypeChecker,
+    });
+    extractPropertyAccessExpression(
+      typedAccess as ts.PropertyAccessExpression,
+      typedContext,
+      LINE,
+      COMPONENT
+    );
+    expect(typedContext.bindings.map((binding) => binding.className)).toEqual([
+      "dark",
+      "light",
+    ]);
+  });
+
+  it("extracts element access module, typed, global, and dynamic bindings", () => {
+    const moduleAccess = singleExpression('styles["root"];').expression;
+    const moduleContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+    });
+    extractElementAccessExpression(
+      moduleAccess as ts.ElementAccessExpression,
+      moduleContext,
+      LINE,
+      COMPONENT
+    );
+    expect(moduleContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/styles.module.css",
+        className: "root",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const typedAccess = singleExpression("styles[key];").expression;
+    const typedContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+      checker: {
+        getTypeAtLocation: (node: ts.Node) =>
+          ts.isIdentifier(node) && node.text === "key"
+            ? unionType(["alpha", "beta"])
+            : EMPTY_TYPE,
+        getSymbolAtLocation: () => undefined,
+      } as unknown as ts.TypeChecker,
+    });
+    extractElementAccessExpression(
+      typedAccess as ts.ElementAccessExpression,
+      typedContext,
+      LINE,
+      COMPONENT
+    );
+    expect(
+      typedContext.bindings.map((binding) => [
+        binding.className,
+        binding.resolutionKind,
+      ])
+    ).toEqual([
+      ["alpha", "type-resolved"],
+      ["beta", "type-resolved"],
+    ]);
+
+    const globalAccess = singleExpression('Theme["DARK"];').expression;
+    const globalContext = createExtractionContext({
+      checker: {
+        getTypeAtLocation: () => unionType(["dark"]),
+        getSymbolAtLocation: () => undefined,
+      } as unknown as ts.TypeChecker,
+    });
+    extractElementAccessExpression(
+      globalAccess as ts.ElementAccessExpression,
+      globalContext,
+      LINE,
+      COMPONENT
+    );
+    expect(globalContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "dark",
+        resolutionKind: "static",
+      },
+    ]);
+
+    const dynamicAccess = singleExpression("styles[key];").expression;
+    const dynamicContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+    });
+    extractElementAccessExpression(
+      dynamicAccess as ts.ElementAccessExpression,
+      dynamicContext,
+      LINE,
+      COMPONENT
+    );
+    expect(dynamicContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/styles.module.css",
+        className: "*",
+        resolutionKind: "dynamic-unresolved",
+      },
+    ]);
+  });
+
+  it("extracts call helpers, transforms, concat, and unknown helper targets", () => {
+    const helper = singleExpression('clsx("a", "b");').expression as ts.CallExpression;
+    const helperContext = createExtractionContext();
+    extractCallExpression(helper, helperContext, LINE, COMPONENT);
+    expect(helperContext.bindings.map((binding) => binding.className)).toEqual([
+      "a",
+      "b",
+    ]);
+
+    const transform = singleExpression('"a b".trim();')
+      .expression as ts.CallExpression;
+    const transformContext = createExtractionContext();
+    extractCallExpression(transform, transformContext, LINE, COMPONENT);
+    expect(transformContext.bindings.map((binding) => binding.className)).toEqual([
+      "a",
+      "b",
+    ]);
+
+    const concat = singleExpression('"a".concat("b");')
+      .expression as ts.CallExpression;
+    const concatContext = createExtractionContext();
+    extractCallExpression(concat, concatContext, LINE, COMPONENT);
+    expect(concatContext.bindings.map((binding) => binding.className)).toEqual([
+      "a",
+      "b",
+    ]);
+
+    const unknown = singleExpression("custom(styles.root);")
+      .expression as ts.CallExpression;
+    const unknownContext = createExtractionContext({
+      moduleImports: new Map([["styles", "src/styles.module.css"]]),
+    });
+    extractCallExpression(unknown, unknownContext, LINE, COMPONENT);
+    expect(unknownContext.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: "src/styles.module.css",
+        className: "*",
+        resolutionKind: "dynamic-unresolved",
+      },
+    ]);
+  });
+
+  it("extracts array, conditional, and object literal expressions", () => {
+    const arrayExpression = singleExpression('["a", ...["b"]];')
+      .expression as ts.ArrayLiteralExpression;
+    const arrayContext = createExtractionContext();
+    extractArrayLiteralExpression(arrayExpression, arrayContext, LINE, COMPONENT);
+    expect(arrayContext.bindings.map((binding) => binding.className)).toEqual([
+      "a",
+      "b",
+    ]);
+
+    const conditionalExpression = singleExpression('flag ? "yes" : "no";')
+      .expression as ts.ConditionalExpression;
+    const conditionalContext = createExtractionContext();
+    extractConditionalExpression(
+      conditionalExpression,
+      conditionalContext,
+      LINE,
+      COMPONENT
+    );
+    expect(
+      conditionalContext.bindings.map((binding) => binding.className)
+    ).toEqual(["yes", "no"]);
+
+    const objectSource = parseTsx(
+      '({ "a-key": 1, ["x" + "y"]: 2, shorthand, ...["spread"] });'
+    );
+    const objectExpression = findFirst(
+      objectSource,
+      ts.isObjectLiteralExpression
+    );
+    const objectContext = createExtractionContext();
+    extractObjectLiteralExpression(
+      objectExpression,
+      objectContext,
+      LINE,
+      COMPONENT
+    );
+    expect(
+      objectContext.bindings.map((binding) => binding.className)
+    ).toEqual(["a-key", "xy", "shorthand", "spread"]);
+  });
+
+  it("dispatches unwrapped expressions and ignores unsupported expression kinds", () => {
+    const sourceFile = parseTsx('("wrapped" as string);\n123;');
+    const first = (
+      sourceFile.statements[0] as ts.ExpressionStatement
+    ).expression;
+    const second = (
+      sourceFile.statements[1] as ts.ExpressionStatement
+    ).expression;
+    const context = createExtractionContext();
+    extractFromExpression(first, context, LINE, COMPONENT);
+    extractFromExpression(second, context, LINE, COMPONENT);
+    expect(context.bindings).toEqual([
+      {
+        tsFile: "src/Component.tsx",
+        line: LINE,
+        componentName: COMPONENT,
+        targetCssFile: null,
+        className: "wrapped",
+        resolutionKind: "static",
+      },
+    ]);
   });
 });
