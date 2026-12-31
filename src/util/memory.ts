@@ -79,7 +79,7 @@ export function calculateWorkerCount(
     return Math.max(1, Math.min(projectCount, Math.floor(override)));
   }
   const headroom = 1.5 * GB;
-  const memoryWorkers = Math.floor((Math.max(0, availableBytes) - headroom) / (2 * GB));
+  const memoryWorkers = Math.floor((Math.max(0, availableBytes) - headroom) / GB);
   return Math.max(1, Math.min(projectCount, 8, memoryWorkers));
 }
 

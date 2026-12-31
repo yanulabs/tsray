@@ -1,11 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { resolveProjectEntries } from "../src/index/indexer/project-resolver.js";
 import { createAccumulator, mergeProjectEntry } from "../src/index/indexer/project-accumulator.js";
 import { ProjectCacheHasher } from "../src/index/indexer/cache-hasher.js";
+import {
+  createLanguageService,
+  createLanguageServiceDocumentRegistry,
+} from "../src/index/indexer/language-service.js";
 import { WorkspaceDependencyIndex } from "../src/index/dependencies.js";
 import { DualCacheStore } from "../src/cache/store.js";
 import type {
@@ -533,5 +539,61 @@ describe("issue #66: warm manifest fast path", () => {
     expect(warm.languageServiceCalls).toBe(0);
     expect(warm.hashCalls).toBe(0);
     expect(snapshotPayload(warm.snapshot)).toBe(baseline);
+  }, 60_000);
+});
+
+describe("issue #65: worker memory reductions", () => {
+  it("reuses parsed default lib source files across project language services", () => {
+    const root = tempDir("tsray-lib-reuse-");
+    write(root, "src/a.ts", "export const a = 1;\n");
+    write(root, "src/b.ts", "export const b = 2;\n");
+    const options: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+    };
+    const registry = createLanguageServiceDocumentRegistry();
+    const sourceFileFor = (relative: string): ts.SourceFile | undefined => {
+      const file = path.join(root, relative);
+      const languageService = createLanguageService(
+        {
+          path: path.join(root, "tsconfig.json"),
+          options,
+          fileNames: [file],
+          programFiles: [file],
+          ownedFiles: [file],
+          references: [],
+        },
+        {
+          root,
+          fileVersions: new Map([[file, 1]]),
+          scriptSnapshots: new Map(),
+          documentRegistry: registry,
+        }
+      );
+      try {
+        return languageService.getProgram()?.getSourceFile(ts.getDefaultLibFilePath(options));
+      } finally {
+        languageService.dispose();
+      }
+    };
+    const first = sourceFileFor("src/a.ts");
+    const second = sourceFileFor("src/b.ts");
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+  });
+
+  it("produces the same graph digest with parallel and sequential indexing", () => {
+    const workspace = fileURLToPath(new URL("./fixtures/workspace", import.meta.url));
+    const sequential = new TsReactIndexer(workspace, { workspace: true, parallel: false }).buildIndex({
+      fullDiagnostics: true,
+    });
+    const parallel = new TsReactIndexer(workspace, { workspace: true }).buildIndex({
+      fullDiagnostics: true,
+    });
+    expect(parallel.symbols.size).toBe(sequential.symbols.size);
+    expect(parallel.files.size).toBe(sequential.files.size);
+    expect(parallel.edges.length).toBe(sequential.edges.length);
+    expect(parallel.graphDigest).toBe(sequential.graphDigest);
   }, 60_000);
 });

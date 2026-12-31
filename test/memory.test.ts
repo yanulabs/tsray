@@ -5,10 +5,10 @@ const GB = 1024 ** 3;
 
 describe("memory-aware worker sizing", () => {
   it("reserves CI headroom across memory budgets", () => {
-    expect(calculateWorkerCount(4 * GB, 56)).toBe(1);
-    expect(calculateWorkerCount(7 * GB, 56)).toBe(2);
-    expect(calculateWorkerCount(8 * GB, 56)).toBe(3);
-    expect(calculateWorkerCount(16 * GB, 56)).toBe(7);
+    expect(calculateWorkerCount(4 * GB, 56)).toBe(2);
+    expect(calculateWorkerCount(7 * GB, 56)).toBe(5);
+    expect(calculateWorkerCount(8 * GB, 56)).toBe(6);
+    expect(calculateWorkerCount(16 * GB, 56)).toBe(8);
     expect(calculateWorkerCount(32 * GB, 56)).toBe(8);
   });
 

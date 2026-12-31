@@ -9,7 +9,11 @@ import {
   createAccumulator,
   mergeProjectEntry,
 } from "./indexer/project-accumulator.js";
-import { createLanguageService } from "./indexer/language-service.js";
+import {
+  createLanguageService,
+  createLanguageServiceDocumentRegistry,
+  isTypeScriptDefaultLibFile,
+} from "./indexer/language-service.js";
 import { resolveProjectEntries } from "./indexer/project-resolver.js";
 import { loadProjects } from "./indexer/project-loader.js";
 import {
@@ -69,7 +73,7 @@ export class TsReactIndexer {
 
   private parsedProjects: ParsedProject[] = [];
   private activeProjects: ParsedProject[] = [];
-  private readonly documentRegistry = ts.createDocumentRegistry();
+  private documentRegistry = createLanguageServiceDocumentRegistry();
   private fileList: string[] = [];
   private fileSet = new Set<string>();
   private readonly fileVersions = new Map<string, number>();
@@ -244,7 +248,7 @@ export class TsReactIndexer {
     const project = this.activeProjects.find((candidate) => candidate.path === configPath);
     if (!project) throw new Error(`Project is not assigned to this worker: ${configPath}`);
     const accumulator = this.indexProjectLocal(project, fullDiagnostics);
-    return {
+    const result: SerializedProjectIndex = {
       projectPath: project.path,
       symbols: [...accumulator.symbols],
       edges: accumulator.edges,
@@ -254,6 +258,14 @@ export class TsReactIndexer {
       prodErrors: accumulator.prodErrors,
       modules: [...accumulator.modules],
     };
+    // Workers process each project once; drop per-project text and diagnostic
+    // caches immediately while keeping shared TypeScript lib snapshots.
+    for (const key of [...this.scriptSnapshots.keys()]) {
+      if (!isTypeScriptDefaultLibFile(key)) this.scriptSnapshots.delete(key);
+    }
+    this.diagnosticsCache.clear();
+    this.sourceHashCache.clear();
+    return result;
   }
 
   getLastSnapshot(): IndexSnapshot | null {
