@@ -4,6 +4,7 @@ import type {
   ModuleEdgeSummary,
   ModuleSummary,
 } from "../types.js";
+import { TEST_FILE_RE } from "../../util/glob.js";
 import { REFERENCE_EDGE_KINDS } from "./edge-kinds.js";
 
 export interface GraphIndex {
@@ -19,9 +20,7 @@ export interface GraphIndex {
 const graphCache = new WeakMap<IndexSnapshot, GraphIndex>();
 
 export function isTestPath(file: string): boolean {
-  return /(\.(test|spec|stories)\.[cm]?[jt]sx?$|\/__(tests|mocks)__\/|(^|\/)(test|tests)\/)/.test(
-    file
-  );
+  return TEST_FILE_RE.test(file);
 }
 
 function buildModuleEdges(snapshot: IndexSnapshot): ModuleEdgeSummary[] {
