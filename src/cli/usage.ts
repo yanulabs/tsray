@@ -27,6 +27,8 @@ Common options:
   --db <path>                        Single database override (env: TSRAY_DB)
   --tsconfig <path>                  Explicit tsconfig (relative to the target path)
   --workspace                        Force workspace-root discovery
+  --all-configs                      Discover every tsconfig, including undeclared workspace packages
+                                     (env: TSRAY_WORKSPACE_SCOPE=off; config: workspaceScope=false)
   --allow-errors                     Update indexes despite type errors
   -o, --out <path>                   Write export output to a file
   --json                             Emit machine-readable JSON

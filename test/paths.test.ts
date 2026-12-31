@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { canonicalizeTypeText, isEntrypointFile, loadConfig, readPackageEntrypoints, resolveProject } from "../src/util/paths.js";
 import { TsReactIndexer } from "../src/index/indexer.js";
 import { getHotspots } from "../src/index/queries.js";
@@ -45,6 +45,29 @@ describe("project metadata", () => {
     expect(isEntrypointFile("src/index/worker.ts", loadConfig(root), patterns)).toBe(true);
     expect(isEntrypointFile("src/features/search/search.worker.ts", loadConfig(root), patterns)).toBe(true);
     expect(isEntrypointFile("src/features/search/service.ts", loadConfig(root), patterns)).toBe(false);
+  });
+
+  it("checks concrete package entrypoint paths instead of literal brace globs", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-entry-probe-"));
+    cleanup.push(root);
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.writeFileSync(path.join(root, "src", "index.ts"), "export const value = 1;\n");
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "entry-probe", main: "./src/index.ts" })
+    );
+
+    const exists = vi.spyOn(fs, "existsSync");
+    let patterns: string[];
+    try {
+      patterns = readPackageEntrypoints(root);
+    } finally {
+      exists.mockRestore();
+    }
+    const probed = exists.mock.calls.map(([target]) => String(target));
+    expect(probed.some((target) => target.includes("{") || target.includes("}"))).toBe(false);
+    expect(patterns).toContain("src/index.ts");
+    expect(patterns).toContain("src/index.{ts,tsx,mts,cts,js,jsx,mjs,cjs}");
   });
 
   it("resolves a workspace root without a root tsconfig", () => {
@@ -158,6 +181,62 @@ describe("project metadata", () => {
     expect(discovered).not.toContain("packages/ignored/tsconfig.json");
     expect(discovered).not.toContain("vendor/tools/dropped/tsconfig.json");
     expect(discovered).not.toContain("nested-repo/apps/demo/tsconfig.json");
+    // Discovered paths and referenced project paths must normalize to the same
+    // native absolute path so configSet dedupes on Windows.
+    expect(new Set(project.tsconfigPaths).size).toBe(project.tsconfigPaths.length);
+    expect(project.tsconfigPaths.every((file) => file === path.resolve(file))).toBe(true);
+    expect(discovered.filter((file) => file === "packages/app/tsconfig.json")).toHaveLength(1);
+  });
+
+  it("honors includeTestConfigs false and config.exclude during workspace discovery", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "tsray-workspace-filter-"));
+    cleanup.push(root);
+    const writeProject = (relative: string, manifest: boolean, tsconfigs: string[]): void => {
+      const directory = path.join(root, relative);
+      fs.mkdirSync(path.join(directory, "src"), { recursive: true });
+      if (manifest) {
+        fs.writeFileSync(
+          path.join(directory, "package.json"),
+          JSON.stringify({ name: `@scope/${relative.replace(/[\\/]/g, "-")}`, private: true })
+        );
+      }
+      for (const name of tsconfigs) {
+        fs.writeFileSync(
+          path.join(directory, name),
+          JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] })
+        );
+      }
+      fs.writeFileSync(path.join(directory, "src", "index.ts"), "export const value = 1;\n");
+    };
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "filtered-workspace", private: true })
+    );
+    fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), "packages:\n  - 'packages/*'\n");
+    fs.writeFileSync(
+      path.join(root, "tsray.json"),
+      JSON.stringify({
+        includeTestConfigs: false,
+        exclude: ["packages/app/legacy/**"],
+      })
+    );
+    writeProject("packages/app", true, [
+      "tsconfig.json",
+      "tsconfig.test.json",
+      "tsconfig.build.json",
+    ]);
+    writeProject("packages/app/legacy", false, ["tsconfig.json"]);
+    writeProject("vendor/extra", true, ["tsconfig.json"]);
+
+    const project = resolveProject(root, { workspace: true });
+    const discovered = project.tsconfigPaths.map((file) =>
+      path.relative(project.root, file).replace(/\\/g, "/")
+    );
+    expect(discovered).toContain("packages/app/tsconfig.json");
+    expect(discovered).toContain("packages/app/tsconfig.build.json");
+    expect(discovered).not.toContain("packages/app/tsconfig.test.json");
+    expect(discovered).not.toContain("packages/app/legacy/tsconfig.json");
+    expect(discovered).not.toContain("vendor/extra/tsconfig.json");
   });
 
   it("discovers sibling tsconfig.test.json and computes test reachability for split-tsconfig repos", () => {

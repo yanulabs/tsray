@@ -21,6 +21,7 @@ export function handleDb(rest: string[], values: CliValues): void {
     const project = resolveProject(target, {
       tsconfig: stringValue(values.tsconfig),
       workspace: boolValue(values.workspace),
+      workspaceScope: boolValue(values["all-configs"]) ? false : undefined,
     });
     const paths = resolveDbPaths(project.root, project.projectId, overrideDb);
     process.stdout.write(
@@ -46,6 +47,7 @@ export function handleDb(rest: string[], values: CliValues): void {
     const project = resolveProject(target, {
       tsconfig: stringValue(values.tsconfig),
       workspace: boolValue(values.workspace),
+      workspaceScope: boolValue(values["all-configs"]) ? false : undefined,
     });
     const plan = planDatabaseRemoval(project.root, project.projectId, {
       overrideDb,
