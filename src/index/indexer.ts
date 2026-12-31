@@ -5,6 +5,7 @@ import { computeGraphHashes, findDirectedCycles } from "./hasher.js";
 import { indexProject } from "./indexer/project-indexer.js";
 import { canonicalPath } from "./indexer/symbol-utils.js";
 import { ProjectCacheHasher } from "./indexer/cache-hasher.js";
+import { serializeAccumulator } from "./indexer/serialize.js";
 import {
   createAccumulator,
   mergeProjectEntry,
@@ -256,16 +257,7 @@ export class TsReactIndexer {
     const project = this.activeProjects.find((candidate) => candidate.path === configPath);
     if (!project) throw new Error(`Project is not assigned to this worker: ${configPath}`);
     const accumulator = this.indexProjectLocal(project, fullDiagnostics);
-    const result: SerializedProjectIndex = {
-      projectPath: project.path,
-      symbols: [...accumulator.symbols],
-      edges: accumulator.edges,
-      fileImports: accumulator.fileImports,
-      files: [...accumulator.files],
-      warnings: accumulator.warnings,
-      prodErrors: accumulator.prodErrors,
-      modules: [...accumulator.modules],
-    };
+    const result = serializeAccumulator(accumulator, project.path);
     // Workers process each project once; drop per-project text and diagnostic
     // caches immediately while keeping shared TypeScript lib snapshots.
     for (const key of [...this.scriptSnapshots.keys()]) {
@@ -532,16 +524,7 @@ export class TsReactIndexer {
     const results = new Map<string, SerializedProjectIndex>();
     for (const project of projects) {
       const accumulator = this.indexProjectLocal(project, fullDiagnostics);
-      results.set(project.path, {
-        projectPath: project.path,
-        symbols: [...accumulator.symbols],
-        edges: accumulator.edges,
-        fileImports: accumulator.fileImports,
-        files: [...accumulator.files],
-        warnings: accumulator.warnings,
-        prodErrors: accumulator.prodErrors,
-        modules: [...accumulator.modules],
-      });
+      results.set(project.path, serializeAccumulator(accumulator, project.path));
     }
     return { results, workersSpawned: 0 };
   }

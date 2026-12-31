@@ -18,6 +18,7 @@ import type {
   ParsedProject,
   SerializedProjectIndex,
 } from "./types.js";
+import { toSerializedProjectIndex } from "./serialize.js";
 import type { WorkspaceDependencyIndex } from "../dependencies.js";
 
 type SourceHashCache = Map<
@@ -236,32 +237,14 @@ export class ProjectCacheHasher {
     result: SerializedProjectIndex | IndexAccumulator,
     sourceManifest?: ProjectSourceManifest
   ): ProjectCacheEntry {
-    if (result.symbols instanceof Map) {
-      const accumulator = result as IndexAccumulator;
-      return {
-        cacheVersion: PROJECT_CACHE_VERSION,
-        projectPath: this.projectCacheKey(projectPath),
-        inputHash,
-        projectSigHash: this.computeProjectSigHash(accumulator.symbols.values()),
-        outputHash: this.computeProjectOutputHash(result),
-        symbols: [...accumulator.symbols.values()],
-        edges: accumulator.edges,
-        fileImports: accumulator.fileImports,
-        files: [...accumulator.files.values()],
-        warnings: accumulator.warnings,
-        prodErrors: accumulator.prodErrors,
-        modules: [...accumulator.modules],
-        ...(sourceManifest ? { sourceManifest } : {}),
-      };
-    }
-    const serialized = result as SerializedProjectIndex;
+    const serialized = toSerializedProjectIndex(result, projectPath);
     const symbols = new Map(serialized.symbols);
     return {
       cacheVersion: PROJECT_CACHE_VERSION,
       projectPath: this.projectCacheKey(projectPath),
       inputHash,
       projectSigHash: this.computeProjectSigHash(symbols.values()),
-      outputHash: this.computeProjectOutputHash(result),
+      outputHash: this.computeProjectOutputHash(serialized),
       symbols: [...symbols.values()],
       edges: serialized.edges,
       fileImports: serialized.fileImports,
@@ -275,19 +258,9 @@ export class ProjectCacheHasher {
 
 
   computeProjectOutputHash(result: SerializedProjectIndex | IndexAccumulator): string {
+    const serialized = toSerializedProjectIndex(result);
     const sort = <T>(items: T[], key: (item: T) => string): T[] =>
       items.slice().sort((a, b) => key(a).localeCompare(key(b)));
-    if (result.symbols instanceof Map) {
-      const accumulator = result as IndexAccumulator;
-      return sha256(JSON.stringify({
-        symbols: sort([...accumulator.symbols.values()], (symbol) => symbol.id),
-        edges: sort(accumulator.edges, (edge) => stableStringify(edge)),
-        fileImports: sort(accumulator.fileImports, (edge) => stableStringify(edge)),
-        files: sort([...accumulator.files.values()], (file) => file.path),
-        modules: sort([...accumulator.modules], (module) => module),
-      }));
-    }
-    const serialized = result as SerializedProjectIndex;
     return sha256(JSON.stringify({
       symbols: sort(serialized.symbols.map(([, symbol]) => symbol), (symbol) => symbol.id),
       edges: sort(serialized.edges, (edge) => stableStringify(edge)),
