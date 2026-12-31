@@ -96,8 +96,6 @@ export class CssAnalysisBuilder {
       return;
     }
 
-    this.analyzedFiles.add(absolute);
-
     let ast: csstree.CssNode;
     try {
       ast = csstree.parse(source, {
@@ -269,11 +267,16 @@ export class CssAnalysisBuilder {
         continue;
       }
       const text = preludeText(node.prelude);
-      const match = /^(?:url\(\s*)?["']([^"']+)["']/.exec(text);
+      const match =
+        /^(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')/i.exec(
+          text
+        );
       if (!match) continue;
-      const specifier = match[1]!;
+      const specifier = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
+      if (!specifier) continue;
       const clean = specifier.replace(/[?#].*$/, "");
-      if (!/\.css$/i.test(clean) || !clean.startsWith(".")) continue;
+      if (!/\.css$/i.test(clean)) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) continue;
       const resolved = path.resolve(path.dirname(file), clean);
       if (fs.existsSync(resolved)) result.push(resolved);
     }

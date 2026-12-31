@@ -7,7 +7,11 @@
 
 function classNameVariants(name: string): string[] {
   const kebab = name
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+    .replace(
+      /([a-z0-9])([A-Z])/g,
+      (_match: string, lower: string, upper: string) =>
+        `${lower}-${upper.toLowerCase()}`
+    )
     .replace(/[_\s]+/g, "-");
   const camel = name.replace(/[-_]+(.)/g, (_match, char: string) => char.toUpperCase());
   return [...new Set([name, kebab, camel])];

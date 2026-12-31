@@ -13,6 +13,7 @@ import {
   specificityOfSelector,
   specificityOfSelectorText,
 } from "../selectors.js";
+import { normalizePropertyName } from "../property-name.js";
 import type {
   CssClassBinding,
   CssDeclarationRecord,
@@ -313,6 +314,18 @@ export class CssRuleWalker {
     if (name === "property") {
       const propertyName = /--[a-zA-Z0-9_-]+/.exec(preludeText(node.prelude))?.[0];
       if (!propertyName) return;
+      let initialValue = "";
+      if (block) {
+        for (const child of block.children) {
+          if (
+            child.type === "Declaration" &&
+            normalizePropertyName(child.property) === "initial-value"
+          ) {
+            initialValue = declarationValue(child);
+            break;
+          }
+        }
+      }
       this.state.registeredProperties.add(propertyName);
       this.state.variables.push({
         name: propertyName,
@@ -320,7 +333,7 @@ export class CssRuleWalker {
         file: state.relative,
         line,
         selector: "@property",
-        value: preludeText(node.prelude),
+        value: initialValue,
         isDefinition: true,
         hasFallback: false,
         inVarDefinition: null,
@@ -396,7 +409,7 @@ export class CssRuleWalker {
     state: FileState
   ): void {
     const records: CssDeclarationRecord[] = declarations.map((declaration) => ({
-      property: declaration.property,
+      property: normalizePropertyName(declaration.property),
       value: declarationValue(declaration),
       important: Boolean(declaration.important),
       line: (declaration.loc?.start.line ?? 1) + context.lineOffset,
@@ -405,7 +418,7 @@ export class CssRuleWalker {
     const firstSymbol = selectors[0] ?? "stylesheet";
     this.state.diagnostics.push(
       ...duplicatePropertyDiagnostics(records, state.relative, firstSymbol),
-      ...inertDeclarationDiagnostics(records, state.relative, firstSymbol),
+      ...inertDeclarationDiagnostics(records, state.relative, selectors),
       ...invalidValueDiagnostics(records, state.relative, firstSymbol)
     );
 
@@ -439,8 +452,8 @@ export class CssRuleWalker {
       for (const declaration of declarations) {
         const value = declarationValue(declaration);
         const line = (declaration.loc?.start.line ?? 1) + context.lineOffset;
-        const property = declaration.property;
-        if (property.toLowerCase() === "composes") {
+        const property = normalizePropertyName(declaration.property);
+        if (property === "composes") {
           this.recordComposedClasses(state, value);
         }
         if (property.startsWith("--")) {
