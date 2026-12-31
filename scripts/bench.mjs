@@ -473,7 +473,10 @@ async function main() {
   let baseDir = null;
   let worktreeAdded = false;
   let nodeModulesLinked = false;
+  let cleanedUp = false;
   const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     if (options.keep) {
       process.stderr.write(`[bench] kept temporary directory: ${tmpRoot}\n`);
       return;
@@ -508,6 +511,23 @@ async function main() {
     }
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   };
+
+  let handlingSignal = false;
+  const handleSignal = (signal) => {
+    if (handlingSignal) return;
+    handlingSignal = true;
+    process.stderr.write(`\n[bench] received ${signal}, cleaning up...\n`);
+    try {
+      cleanup();
+    } catch (error) {
+      process.stderr.write(
+        `[bench] cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`
+      );
+    }
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", handleSignal);
+  process.once("SIGTERM", handleSignal);
 
   try {
     process.stderr.write(`[bench] generating synthetic monorepo (${options.packages} packages)...\n`);
@@ -668,6 +688,8 @@ async function main() {
       );
     }
   } finally {
+    process.removeListener("SIGINT", handleSignal);
+    process.removeListener("SIGTERM", handleSignal);
     cleanup();
   }
 }
