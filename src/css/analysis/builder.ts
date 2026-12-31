@@ -4,7 +4,7 @@ import * as csstree from "css-tree";
 import { transform } from "lightningcss";
 import { validateCssBindings } from "../bindings.js";
 import { relativePosix } from "../paths.js";
-import { CSS_RE, PREPROCESSOR_RE, isGeneratedCssFile } from "../resolver.js";
+import { CSS_RE, PREPROCESSOR_RE, isGeneratedCssFile, stripQuery } from "../resolver.js";
 import type {
   CssBindingRecord,
   CssDiagnostic,
@@ -96,8 +96,6 @@ export class CssAnalysisBuilder {
       return;
     }
 
-    this.analyzedFiles.add(absolute);
-
     let ast: csstree.CssNode;
     try {
       ast = csstree.parse(source, {
@@ -123,9 +121,6 @@ export class CssAnalysisBuilder {
         reason: "unsupported-syntax",
         detail: "css-tree could not parse this stylesheet.",
       });
-      for (const dependency of this.collectImports(absolute, source)) {
-        this.addFile(dependency, allowGenerated);
-      }
       return;
     }
 
@@ -137,9 +132,11 @@ export class CssAnalysisBuilder {
       });
       return;
     }
+    this.analyzedFiles.add(absolute);
 
-    // Process @import dependencies before the importing stylesheet so global
-    // layer statements keep document order.
+    // Leading @layer statements before @import declare layer order for the
+    // stylesheet and its imports, so register them before walking imports.
+    this.walker.preRegisterLeadingLayers(ast);
     for (const dependency of this.importsFromAst(ast, absolute)) {
       this.addFile(dependency, allowGenerated);
     }
@@ -192,6 +189,7 @@ export class CssAnalysisBuilder {
   }
 
   finish(): CssDiagnostic[] {
+    this.walker.finalizeLayerOrder();
     this.state.diagnostics.push(
       ...validateCssVariables(
         this.state.variables,
@@ -266,30 +264,20 @@ export class CssAnalysisBuilder {
         continue;
       }
       const text = preludeText(node.prelude);
-      const match = /^(?:url\(\s*)?["']([^"']+)["']/.exec(text);
+      const match =
+        /^(?:url\(\s*(?:"([^"]+)"|'([^']+)'|([^)\s]+))\s*\)|"([^"]+)"|'([^']+)')/i.exec(
+          text
+        );
       if (!match) continue;
-      const specifier = match[1]!;
-      const clean = specifier.replace(/[?#].*$/, "");
-      if (!/\.css$/i.test(clean) || !clean.startsWith(".")) continue;
+      const specifier = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5];
+      if (!specifier) continue;
+      const clean = stripQuery(specifier);
+      if (!/\.css$/i.test(clean)) continue;
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(clean)) continue;
       const resolved = path.resolve(path.dirname(file), clean);
       if (fs.existsSync(resolved)) result.push(resolved);
     }
     return result;
-  }
-
-  private collectImports(file: string, source: string): string[] {
-    let ast: csstree.CssNode;
-    try {
-      ast = csstree.parse(source, {
-        positions: true,
-        parseAtrulePrelude: true,
-        parseRulePrelude: true,
-        parseValue: false,
-      });
-    } catch {
-      return [];
-    }
-    return this.importsFromAst(ast, file);
   }
 
 }

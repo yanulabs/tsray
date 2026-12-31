@@ -1,4 +1,5 @@
 import * as csstree from "css-tree";
+import { normalizePropertyName } from "./property-name.js";
 import type { CssDeclarationRecord, CssDiagnostic } from "./types.js";
 
 export function duplicatePropertyDiagnostics(
@@ -11,24 +12,25 @@ export function duplicatePropertyDiagnostics(
   const reported = new Set<string>();
 
   for (const declaration of declarations) {
-    if (declaration.property.startsWith("--")) continue;
-    const previousValue = seen.get(declaration.property);
+    const property = normalizePropertyName(declaration.property);
+    if (property.startsWith("--")) continue;
+    const previousValue = seen.get(property);
     if (
       previousValue !== undefined &&
       previousValue === declaration.value &&
-      !reported.has(declaration.property)
+      !reported.has(property)
     ) {
-      reported.add(declaration.property);
+      reported.add(property);
       diagnostics.push({
         severity: "warning",
         code: "DUPLICATE_PROPERTY",
         file,
         line: declaration.line,
         symbol: selector,
-        message: `Duplicate property '${declaration.property}' with the same value within the same rule block.`,
+        message: `Duplicate property '${property}' with the same value within the same rule block.`,
       });
     }
-    seen.set(declaration.property, declaration.value);
+    seen.set(property, declaration.value);
   }
   return diagnostics;
 }
@@ -45,59 +47,105 @@ function isReplacedInlineSelector(selector: string): boolean {
 export function inertDeclarationDiagnostics(
   declarations: readonly CssDeclarationRecord[],
   file: string,
-  selector: string
+  selector: string | readonly string[]
 ): CssDiagnostic[] {
-  const diagnostics: CssDiagnostic[] = [];
   const properties = new Map<string, string>();
   const lines = new Map<string, number>();
   for (const declaration of declarations) {
-    properties.set(declaration.property, declaration.value.toLowerCase());
-    lines.set(declaration.property, declaration.line);
+    const property = normalizePropertyName(declaration.property);
+    properties.set(property, declaration.value.trim().toLowerCase());
+    lines.set(property, declaration.line);
   }
 
-  const add = (property: string, message: string): void => {
+  const selectors = typeof selector === "string" ? [selector] : selector;
+  const diagnostics: CssDiagnostic[] = [];
+  const add = (
+    property: string,
+    message: string,
+    symbol: string
+  ): void => {
     diagnostics.push({
       severity: "warning",
       code: "INERT_DECLARATION",
       file,
       line: lines.get(property) ?? 1,
-      symbol: selector,
+      symbol,
       message,
     });
   };
 
-  const display = properties.get("display");
+  const display = properties.get("display")?.replace(/\s+/g, " ");
+  const displayTokens = display ? display.split(" ") : [];
   const position = properties.get("position");
-  const isMulticol =
-    properties.has("columns") ||
-    properties.has("column-count") ||
-    properties.has("column-width");
+  const floatValue = properties.get("float");
+  const isBlockifiedInline =
+    display === "inline" &&
+    (position === "absolute" ||
+      position === "fixed" ||
+      (floatValue !== undefined && floatValue !== "none"));
 
-  if (display === "inline" && !isReplacedInlineSelector(selector)) {
-    for (const property of [
-      "width",
-      "height",
-      "min-width",
-      "min-height",
-      "margin-top",
-      "margin-bottom",
-    ]) {
-      if (properties.has(property)) {
-        add(property, `'${property}' has no effect on 'display: inline'.`);
+  // Whether `display: inline` ignores sizing depends on the selector's subject
+  // (replaced elements size normally), so keep this check per selector.
+  for (const currentSelector of selectors) {
+    if (
+      display === "inline" &&
+      !isBlockifiedInline &&
+      !isReplacedInlineSelector(currentSelector)
+    ) {
+      for (const property of [
+        "width",
+        "height",
+        "min-width",
+        "min-height",
+        "margin-top",
+        "margin-bottom",
+      ]) {
+        if (properties.has(property)) {
+          add(
+            property,
+            `'${property}' has no effect on 'display: inline'.`,
+            currentSelector
+          );
+        }
       }
     }
   }
 
+  const sharedSymbol = selectors[0];
+  if (!sharedSymbol) return diagnostics;
+
+  const isMulticol =
+    properties.has("columns") ||
+    properties.has("column-count") ||
+    properties.has("column-width");
+  const isFlexOrGridContainer = displayTokens.some(
+    (token) =>
+      token === "flex" ||
+      token === "grid" ||
+      token === "inline-flex" ||
+      token === "inline-grid"
+  );
   if (
     display &&
-    !["flex", "inline-flex", "grid", "inline-grid", "contents", "none"].includes(display)
+    !isFlexOrGridContainer &&
+    display !== "contents" &&
+    display !== "none"
   ) {
-    for (const property of ["gap", "row-gap", "column-gap", "justify-content", "align-items"]) {
-      if (isMulticol && (property === "column-gap" || property === "gap")) continue;
+    for (const property of [
+      "gap",
+      "row-gap",
+      "column-gap",
+      "justify-content",
+      "align-items",
+    ]) {
+      if (isMulticol && (property === "column-gap" || property === "gap")) {
+        continue;
+      }
       if (properties.has(property)) {
         add(
           property,
-          `'${property}' requires a flex or grid container (found 'display: ${display}').`
+          `'${property}' requires a flex or grid container (found 'display: ${display}').`,
+          sharedSymbol
         );
       }
     }
@@ -106,7 +154,11 @@ export function inertDeclarationDiagnostics(
   if (position === "static") {
     for (const property of ["top", "right", "bottom", "left", "inset"]) {
       if (properties.has(property)) {
-        add(property, `'${property}' is ignored when 'position: static'.`);
+        add(
+          property,
+          `'${property}' is ignored when 'position: static'.`,
+          sharedSymbol
+        );
       }
     }
   }
@@ -122,7 +174,7 @@ export function invalidValueDiagnostics(
   const diagnostics: CssDiagnostic[] = [];
 
   for (const declaration of declarations) {
-    const property = declaration.property.toLowerCase();
+    const property = normalizePropertyName(declaration.property);
     if (property.startsWith("--") || property.startsWith("-") || property.startsWith("_")) {
       continue;
     }

@@ -13,6 +13,7 @@ import {
   specificityOfSelector,
   specificityOfSelectorText,
 } from "../selectors.js";
+import { normalizePropertyName } from "../property-name.js";
 import type {
   CssClassBinding,
   CssDeclarationRecord,
@@ -21,6 +22,7 @@ import type {
 } from "../types.js";
 import { extractVarRefs } from "../variables.js";
 import {
+  TAILWIND_AT_RULES,
   declarationValue,
   isKeyframes,
   parseSelector,
@@ -49,16 +51,124 @@ export class CssRuleWalker {
     this.walkContainer(ast.children.toArray(), context, state);
   }
 
-  private registerLayer(name: string): string {
+  private registerLayer(name: string, parent: string | null = null): string {
     const existing = this.state.layerOrder.get(name);
     if (existing !== undefined) return name;
-    this.state.layerOrder.set(name, this.state.nextLayer++);
-    this.state.layers.push({ name, order: this.state.layerOrder.get(name)! });
+    const order = this.state.nextLayer++;
+    this.state.layerOrder.set(name, order);
+    this.state.layers.push({ name, order });
+    const children = this.state.layerChildren.get(parent) ?? [];
+    children.push(name);
+    this.state.layerChildren.set(parent, children);
     return name;
   }
 
   private qualifiedLayer(parent: string | null, name: string): string {
     return parent ? `${parent}.${name}` : name;
+  }
+
+  private registerLayerPath(parent: string | null, name: string): string {
+    if (name.startsWith("#anonymous-")) {
+      return this.registerLayer(this.qualifiedLayer(parent, name), parent);
+    }
+    const segments = name.split(".").filter(Boolean);
+    let currentParent = parent;
+    let fullName = name;
+    for (const segment of segments) {
+      fullName = this.qualifiedLayer(currentParent, segment);
+      this.registerLayer(fullName, currentParent);
+      currentParent = fullName;
+    }
+    return fullName;
+  }
+
+  private layerNames(node: Atrule): string[] {
+    return preludeText(node.prelude)
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+
+  /**
+   * Register `@layer a, b;` statements that precede `@import` rules before the
+   * imported stylesheets are walked. CSS Cascade Level 5 gives these leading
+   * statements priority over layers declared inside imported stylesheets.
+   */
+  preRegisterLeadingLayers(ast: CssNode): void {
+    if (ast.type !== "StyleSheet") return;
+    for (const child of ast.children) {
+      if (
+        child.type === "Comment" ||
+        child.type === "CDO" ||
+        child.type === "CDC"
+      ) {
+        continue;
+      }
+      if (child.type !== "Atrule") break;
+      const name = child.name.toLowerCase();
+      if (name === "charset") continue;
+      if (name === "layer" && !child.block) {
+        for (const layerName of this.layerNames(child)) {
+          this.registerLayerPath(null, layerName);
+        }
+        continue;
+      }
+      break;
+    }
+  }
+
+  /**
+   * CSS Cascade Level 5 orders nested layers inside their parent's slot, with
+   * a parent layer's own unlayered rules treated as an implicit final sublayer.
+   * A post-order traversal gives each layer the correct global rank while
+   * preserving top-level declaration order.
+   */
+  finalizeLayerOrder(): void {
+    const order = new Map<string, number>();
+    let next = 1;
+    const visit = (name: string): void => {
+      for (const child of this.state.layerChildren.get(name) ?? []) {
+        visit(child);
+      }
+      order.set(name, next++);
+    };
+    for (const root of this.state.layerChildren.get(null) ?? []) {
+      visit(root);
+    }
+    this.state.layerOrder = order;
+    for (const layer of this.state.layers) {
+      layer.order = order.get(layer.name) ?? layer.order;
+    }
+    for (const rule of this.state.rules) {
+      if (rule.layer) {
+        rule.layerOrder = order.get(rule.layer) ?? null;
+      }
+    }
+  }
+
+  private recordVarRefs(
+    value: string,
+    entry: {
+      ruleId: number;
+      file: string;
+      line: number;
+      selector: string;
+      inVarDefinition: string | null;
+    }
+  ): void {
+    for (const ref of extractVarRefs(value)) {
+      this.state.variables.push({
+        name: ref.name,
+        ruleId: entry.ruleId,
+        file: entry.file,
+        line: entry.line,
+        selector: entry.selector,
+        value,
+        isDefinition: false,
+        hasFallback: ref.hasFallback,
+        inVarDefinition: entry.inVarDefinition,
+      });
+    }
   }
 
   private collectThemeVariables(
@@ -84,19 +194,13 @@ export class CssRuleWalker {
         hasFallback: false,
         inVarDefinition: null,
       });
-      for (const ref of extractVarRefs(value)) {
-        this.state.variables.push({
-          name: ref.name,
-          ruleId: 0,
-          file: state.relative,
-          line: declarationLine,
-          selector: "@theme",
-          value,
-          isDefinition: false,
-          hasFallback: ref.hasFallback,
-          inVarDefinition: child.property,
-        });
-      }
+      this.recordVarRefs(value, {
+        ruleId: 0,
+        file: state.relative,
+        line: declarationLine,
+        selector: "@theme",
+        inVarDefinition: child.property,
+      });
     }
   }
 
@@ -157,25 +261,15 @@ export class CssRuleWalker {
       this.collectThemeVariables(node, state, line, context.lineOffset);
       return;
     }
-    if (
-      name === "tailwind" ||
-      name === "apply" ||
-      name === "utility" ||
-      name === "custom-variant" ||
-      name === "variant" ||
-      name === "source"
-    ) {
+    if (TAILWIND_AT_RULES.has(name)) {
       return;
     }
 
     if (name === "layer") {
-      const names = preludeText(node.prelude)
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean);
+      const names = this.layerNames(node);
       if (!block) {
         for (const layerName of names) {
-          this.registerLayer(this.qualifiedLayer(context.layer, layerName));
+          this.registerLayerPath(context.layer, layerName);
         }
         return;
       }
@@ -184,7 +278,7 @@ export class CssRuleWalker {
       const localName =
         names[0] ??
         `#anonymous-${this.state.anonymousLayer}@${state.relative}:${line}`;
-      const fullName = this.registerLayer(this.qualifiedLayer(context.layer, localName));
+      const fullName = this.registerLayerPath(context.layer, localName);
       this.walkContainer(
         block.children.toArray(),
         {
@@ -233,6 +327,18 @@ export class CssRuleWalker {
     if (name === "property") {
       const propertyName = /--[a-zA-Z0-9_-]+/.exec(preludeText(node.prelude))?.[0];
       if (!propertyName) return;
+      let initialValue = "";
+      if (block) {
+        for (const child of block.children) {
+          if (
+            child.type === "Declaration" &&
+            normalizePropertyName(child.property) === "initial-value"
+          ) {
+            initialValue = declarationValue(child);
+            break;
+          }
+        }
+      }
       this.state.registeredProperties.add(propertyName);
       this.state.variables.push({
         name: propertyName,
@@ -240,7 +346,7 @@ export class CssRuleWalker {
         file: state.relative,
         line,
         selector: "@property",
-        value: preludeText(node.prelude),
+        value: initialValue,
         isDefinition: true,
         hasFallback: false,
         inVarDefinition: null,
@@ -316,7 +422,7 @@ export class CssRuleWalker {
     state: FileState
   ): void {
     const records: CssDeclarationRecord[] = declarations.map((declaration) => ({
-      property: declaration.property,
+      property: normalizePropertyName(declaration.property),
       value: declarationValue(declaration),
       important: Boolean(declaration.important),
       line: (declaration.loc?.start.line ?? 1) + context.lineOffset,
@@ -325,7 +431,7 @@ export class CssRuleWalker {
     const firstSymbol = selectors[0] ?? "stylesheet";
     this.state.diagnostics.push(
       ...duplicatePropertyDiagnostics(records, state.relative, firstSymbol),
-      ...inertDeclarationDiagnostics(records, state.relative, firstSymbol),
+      ...inertDeclarationDiagnostics(records, state.relative, selectors),
       ...invalidValueDiagnostics(records, state.relative, firstSymbol)
     );
 
@@ -359,8 +465,8 @@ export class CssRuleWalker {
       for (const declaration of declarations) {
         const value = declarationValue(declaration);
         const line = (declaration.loc?.start.line ?? 1) + context.lineOffset;
-        const property = declaration.property;
-        if (property.toLowerCase() === "composes") {
+        const property = normalizePropertyName(declaration.property);
+        if (property === "composes") {
           this.recordComposedClasses(state, value);
         }
         if (property.startsWith("--")) {
@@ -375,33 +481,21 @@ export class CssRuleWalker {
             hasFallback: false,
             inVarDefinition: null,
           });
-          for (const ref of extractVarRefs(value)) {
-            this.state.variables.push({
-              name: ref.name,
-              ruleId: rule.id,
-              file: state.relative,
-              line,
-              selector: selectorText,
-              value,
-              isDefinition: false,
-              hasFallback: ref.hasFallback,
-              inVarDefinition: property,
-            });
-          }
+          this.recordVarRefs(value, {
+            ruleId: rule.id,
+            file: state.relative,
+            line,
+            selector: selectorText,
+            inVarDefinition: property,
+          });
         } else {
-          for (const ref of extractVarRefs(value)) {
-            this.state.variables.push({
-              name: ref.name,
-              ruleId: rule.id,
-              file: state.relative,
-              line,
-              selector: selectorText,
-              value,
-              isDefinition: false,
-              hasFallback: ref.hasFallback,
-              inVarDefinition: null,
-            });
-          }
+          this.recordVarRefs(value, {
+            ruleId: rule.id,
+            file: state.relative,
+            line,
+            selector: selectorText,
+            inVarDefinition: null,
+          });
         }
       }
     }

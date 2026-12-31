@@ -19,6 +19,8 @@ export interface ExtractContext {
   tsFile: string;
   project: CssAnalysisProject;
   moduleImports: Map<string, string>;
+  /** Named CSS Module imports map the local identifier to its exported class. */
+  namedModuleImports: Map<string, { targetCssFile: string; className: string }>;
   bindings: CssBindingRecord[];
   /** Guards recursive resolution of local className variables. */
   resolvingVariables: Set<ts.Node>;

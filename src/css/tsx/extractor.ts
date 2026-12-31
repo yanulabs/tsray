@@ -38,7 +38,12 @@ function processSegments(
     } else if (expressions.length === 1) {
       const expression = expressions[0]!;
       const targets = new Set<string>();
-      collectModuleTargets(expression.expression, context.moduleImports, targets);
+      collectModuleTargets(
+        expression.expression,
+        context.moduleImports,
+        targets,
+        context.namedModuleImports
+      );
 
       if (targets.size === 0) {
         const literals = collectStringLiteralsFromType(
@@ -139,109 +144,149 @@ function flattenConcatenation(expression: ts.Expression, segments: Segment[]): v
   segments.push({ kind: "expression", expression: current });
 }
 
-export function extractFromExpression(
-  expression: ts.Expression,
+export function extractStringLiteralExpression(
+  expr: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral,
   context: ExtractContext,
   line: number,
   componentName: string
 ): void {
-  const expr = unwrap(expression);
+  pushGlobalTokens(expr.text, context, line, componentName);
+}
 
-  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
-    pushGlobalTokens(expr.text, context, line, componentName);
+export function extractTemplateExpression(
+  expr: ts.TemplateExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  processSegments(templateSegments(expr), context, line, componentName);
+}
+
+export function extractBinaryExpression(
+  expr: ts.BinaryExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const operator = expr.operatorToken.kind;
+  if (operator === ts.SyntaxKind.AmpersandAmpersandToken) {
+    extractFromExpression(expr.right, context, line, componentName);
     return;
   }
-
-  if (ts.isTemplateExpression(expr)) {
-    processSegments(templateSegments(expr), context, line, componentName);
-    return;
-  }
-
   if (
-    ts.isBinaryExpression(expr) &&
-    (expr.operatorToken.kind === ts.SyntaxKind.PlusToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    operator === ts.SyntaxKind.BarBarToken ||
+    operator === ts.SyntaxKind.QuestionQuestionToken
   ) {
-    if (expr.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-      extractFromExpression(expr.right, context, line, componentName);
-      return;
-    }
+    extractFromExpression(expr.left, context, line, componentName);
+    extractFromExpression(expr.right, context, line, componentName);
+    return;
+  }
+  if (operator !== ts.SyntaxKind.PlusToken) return;
+  const segments: Segment[] = [];
+  flattenConcatenation(expr, segments);
+  processSegments(segments, context, line, componentName);
+}
+
+export function extractIdentifierExpression(
+  expr: ts.Identifier,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const namedImport = context.namedModuleImports.get(expr.text);
+  if (namedImport) {
+    context.bindings.push({
+      tsFile: context.tsFile,
+      line,
+      componentName,
+      targetCssFile: namedImport.targetCssFile,
+      className: namedImport.className,
+      resolutionKind: "static",
+    });
+    return;
+  }
+
+  // Passing the whole module object to a helper makes the concrete classes
+  // unknowable, but the module is still in use.
+  if (context.moduleImports.has(expr.text)) {
+    pushDynamicBinding(context, line, componentName, expr);
+    return;
+  }
+
+  // Common pattern: `const dayClass = cx('day', ...)` followed by
+  // `className={dayClass}`. Resolve local variables that clearly produce a
+  // className value. Object literals and functions are intentionally ignored
+  // because their keys are not necessarily class names.
+  const symbol = context.checker.getSymbolAtLocation(expr);
+  for (const declaration of symbol?.declarations ?? []) {
     if (
-      expr.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
-      expr.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
+      !ts.isVariableDeclaration(declaration) ||
+      !declaration.initializer ||
+      context.resolvingVariables.has(declaration)
     ) {
-      extractFromExpression(expr.left, context, line, componentName);
-      extractFromExpression(expr.right, context, line, componentName);
-      return;
+      continue;
     }
-    const segments: Segment[] = [];
-    flattenConcatenation(expr, segments);
-    processSegments(segments, context, line, componentName);
+    const initializer = unwrap(declaration.initializer);
+    if (
+      ts.isObjectLiteralExpression(initializer) ||
+      ts.isArrowFunction(initializer) ||
+      ts.isFunctionExpression(initializer) ||
+      ts.isClassExpression(initializer) ||
+      ts.isJsxElement(initializer) ||
+      ts.isJsxSelfClosingElement(initializer) ||
+      ts.isJsxFragment(initializer)
+    ) {
+      continue;
+    }
+    context.resolvingVariables.add(declaration);
+    try {
+      extractFromExpression(initializer, context, line, componentName);
+    } finally {
+      context.resolvingVariables.delete(declaration);
+    }
+  }
+}
+
+export function extractPropertyAccessExpression(
+  expr: ts.PropertyAccessExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const base = unwrap(expr.expression);
+  const target = ts.isIdentifier(base) ? context.moduleImports.get(base.text) : undefined;
+  if (target) {
+    context.bindings.push({
+      tsFile: context.tsFile,
+      line,
+      componentName,
+      targetCssFile: target,
+      className: expr.name.text,
+      resolutionKind: "static",
+    });
     return;
   }
 
-  if (ts.isIdentifier(expr)) {
-    // Passing the whole module object to a helper makes the concrete classes
-    // unknowable, but the module is still in use.
-    if (context.moduleImports.has(expr.text)) {
-      pushDynamicBinding(context, line, componentName, expr);
-      return;
-    }
-
-    // Common pattern: `const dayClass = cx('day', ...)` followed by
-    // `className={dayClass}`. Resolve local variables that clearly produce a
-    // className value. Object literals and functions are intentionally ignored
-    // because their keys are not necessarily class names.
-    const symbol = context.checker.getSymbolAtLocation(expr);
-    for (const declaration of symbol?.declarations ?? []) {
-      if (
-        !ts.isVariableDeclaration(declaration) ||
-        !declaration.initializer ||
-        context.resolvingVariables.has(declaration)
-      ) {
-        continue;
-      }
-      const initializer = unwrap(declaration.initializer);
-      if (
-        ts.isObjectLiteralExpression(initializer) ||
-        ts.isArrowFunction(initializer) ||
-        ts.isFunctionExpression(initializer) ||
-        ts.isClassExpression(initializer) ||
-        ts.isJsxElement(initializer) ||
-        ts.isJsxSelfClosingElement(initializer) ||
-        ts.isJsxFragment(initializer)
-      ) {
-        continue;
-      }
-      context.resolvingVariables.add(declaration);
-      try {
-        extractFromExpression(initializer, context, line, componentName);
-      } finally {
-        context.resolvingVariables.delete(declaration);
-      }
-    }
-    return;
+  // Enum-like objects and const maps often expose className constants:
+  // `classList.add(Theme.DARK)`. Their type is a string-literal union.
+  const literals = collectStringLiteralsFromType(
+    context.checker.getTypeAtLocation(expr)
+  );
+  for (const literal of literals) {
+    pushGlobalTokens(literal, context, line, componentName);
   }
+}
 
-  if (ts.isPropertyAccessExpression(expr)) {
-    const base = unwrap(expr.expression);
-    const target = ts.isIdentifier(base) ? context.moduleImports.get(base.text) : undefined;
-    if (target) {
-      context.bindings.push({
-        tsFile: context.tsFile,
-        line,
-        componentName,
-        targetCssFile: target,
-        className: expr.name.text,
-        resolutionKind: "static",
-      });
-      return;
-    }
-
-    // Enum-like objects and const maps often expose className constants:
-    // `classList.add(Theme.DARK)`. Their type is a string-literal union.
+export function extractElementAccessExpression(
+  expr: ts.ElementAccessExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const base = unwrap(expr.expression);
+  const target = ts.isIdentifier(base) ? context.moduleImports.get(base.text) : undefined;
+  if (!expr.argumentExpression) return;
+  if (!target) {
     const literals = collectStringLiteralsFromType(
       context.checker.getTypeAtLocation(expr)
     );
@@ -251,116 +296,185 @@ export function extractFromExpression(
     return;
   }
 
-  if (ts.isElementAccessExpression(expr)) {
-    const base = unwrap(expr.expression);
-    const target = ts.isIdentifier(base) ? context.moduleImports.get(base.text) : undefined;
-    if (!target || !expr.argumentExpression) return;
-
-    const argument = unwrap(expr.argumentExpression);
-    let kind: CssResolutionKind = "static";
-    let literals: string[];
-    if (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument)) {
-      literals = [argument.text];
-    } else {
-      literals = collectStringLiteralsFromType(context.checker.getTypeAtLocation(argument));
-      kind = "type-resolved";
-    }
-
-    if (literals.length > 0) {
-      for (const className of literals) {
-        context.bindings.push({
-          tsFile: context.tsFile,
-          line,
-          componentName,
-          targetCssFile: target,
-          className,
-          resolutionKind: kind,
-        });
-      }
-    } else {
-      pushDynamicBinding(context, line, componentName, expr);
-    }
-    return;
+  const argument = unwrap(expr.argumentExpression);
+  let kind: CssResolutionKind = "static";
+  let literals: string[];
+  if (ts.isStringLiteral(argument) || ts.isNoSubstitutionTemplateLiteral(argument)) {
+    literals = [argument.text];
+  } else {
+    literals = collectStringLiteralsFromType(context.checker.getTypeAtLocation(argument));
+    kind = "type-resolved";
   }
 
-  if (ts.isCallExpression(expr)) {
-    const callee = unwrap(expr.expression);
-    const name = ts.isIdentifier(callee) ? callee.text : null;
-    if (name && CLASS_NAME_HELPERS.has(name)) {
-      for (const argument of expr.arguments) {
-        extractFromExpression(argument, context, line, componentName);
-      }
-      return;
-    }
-
-    // Common transforms preserve the className value: `... .trim()`,
-    // `array.filter(Boolean).join(" ")`, `value.toString()`.
-    if (
-      ts.isPropertyAccessExpression(callee) &&
-      CLASS_NAME_TRANSFORMS.has(callee.name.text)
-    ) {
-      extractFromExpression(callee.expression, context, line, componentName);
-      return;
-    }
-
-    // Unknown helpers may still consume module classes. Suppress unused-class
-    // warnings for the target modules rather than guessing the final names.
-    const targets = new Set<string>();
-    for (const argument of expr.arguments) {
-      collectModuleTargets(argument, context.moduleImports, targets);
-    }
-    for (const target of targets) {
+  if (literals.length > 0) {
+    for (const className of literals) {
       context.bindings.push({
         tsFile: context.tsFile,
         line,
         componentName,
         targetCssFile: target,
-        className: "*",
-        resolutionKind: "dynamic-unresolved",
+        className,
+        resolutionKind: kind,
       });
     }
+  } else {
+    pushDynamicBinding(context, line, componentName, expr);
+  }
+}
+
+export function extractCallExpression(
+  expr: ts.CallExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const callee = unwrap(expr.expression);
+  const name = ts.isIdentifier(callee) ? callee.text : null;
+  if (name && CLASS_NAME_HELPERS.has(name)) {
+    for (const argument of expr.arguments) {
+      extractFromExpression(argument, context, line, componentName);
+    }
     return;
   }
 
-  if (ts.isArrayLiteralExpression(expr)) {
-    for (const element of expr.elements) {
-      if (ts.isSpreadElement(element)) {
-        extractFromExpression(element.expression, context, line, componentName);
-      } else if (!ts.isOmittedExpression(element)) {
-        extractFromExpression(element, context, line, componentName);
+  // Common transforms preserve the className value: `... .trim()`,
+  // `array.filter(Boolean).join(" ")`, `value.toString()`.
+  if (
+    ts.isPropertyAccessExpression(callee) &&
+    CLASS_NAME_TRANSFORMS.has(callee.name.text)
+  ) {
+    extractFromExpression(callee.expression, context, line, componentName);
+    if (callee.name.text === "concat") {
+      for (const argument of expr.arguments) {
+        extractFromExpression(argument, context, line, componentName);
       }
     }
     return;
   }
 
-  if (ts.isConditionalExpression(expr)) {
-    extractFromExpression(expr.whenTrue, context, line, componentName);
-    extractFromExpression(expr.whenFalse, context, line, componentName);
-    return;
+  // Unknown helpers may still consume module classes. Suppress unused-class
+  // warnings for the target modules rather than guessing the final names.
+  const targets = new Set<string>();
+  for (const argument of expr.arguments) {
+    collectModuleTargets(
+      argument,
+      context.moduleImports,
+      targets,
+      context.namedModuleImports
+    );
   }
+  for (const target of targets) {
+    context.bindings.push({
+      tsFile: context.tsFile,
+      line,
+      componentName,
+      targetCssFile: target,
+      className: "*",
+      resolutionKind: "dynamic-unresolved",
+    });
+  }
+}
 
-  if (ts.isObjectLiteralExpression(expr)) {
-    for (const property of expr.properties) {
-      if (ts.isPropertyAssignment(property)) {
-        if (ts.isComputedPropertyName(property.name)) {
-          extractFromExpression(property.name.expression, context, line, componentName);
-        } else if (
-          ts.isStringLiteral(property.name) ||
-          ts.isIdentifier(property.name) ||
-          ts.isNumericLiteral(property.name)
-        ) {
-          pushGlobalTokens(property.name.text, context, line, componentName);
-        }
-        continue;
-      }
-      if (ts.isShorthandPropertyAssignment(property)) {
+export function extractArrayLiteralExpression(
+  expr: ts.ArrayLiteralExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  for (const element of expr.elements) {
+    if (ts.isSpreadElement(element)) {
+      extractFromExpression(element.expression, context, line, componentName);
+    } else if (!ts.isOmittedExpression(element)) {
+      extractFromExpression(element, context, line, componentName);
+    }
+  }
+}
+
+export function extractConditionalExpression(
+  expr: ts.ConditionalExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  extractFromExpression(expr.whenTrue, context, line, componentName);
+  extractFromExpression(expr.whenFalse, context, line, componentName);
+}
+
+export function extractObjectLiteralExpression(
+  expr: ts.ObjectLiteralExpression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  for (const property of expr.properties) {
+    if (ts.isPropertyAssignment(property)) {
+      if (ts.isComputedPropertyName(property.name)) {
+        extractFromExpression(property.name.expression, context, line, componentName);
+      } else if (
+        ts.isStringLiteral(property.name) ||
+        ts.isIdentifier(property.name) ||
+        ts.isNumericLiteral(property.name)
+      ) {
         pushGlobalTokens(property.name.text, context, line, componentName);
-        continue;
       }
-      if (ts.isSpreadAssignment(property)) {
-        extractFromExpression(property.expression, context, line, componentName);
-      }
+      continue;
     }
+    if (ts.isShorthandPropertyAssignment(property)) {
+      pushGlobalTokens(property.name.text, context, line, componentName);
+      continue;
+    }
+    if (ts.isSpreadAssignment(property)) {
+      extractFromExpression(property.expression, context, line, componentName);
+    }
+  }
+}
+
+export function extractFromExpression(
+  expression: ts.Expression,
+  context: ExtractContext,
+  line: number,
+  componentName: string
+): void {
+  const expr = unwrap(expression);
+
+  if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+    extractStringLiteralExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isTemplateExpression(expr)) {
+    extractTemplateExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isBinaryExpression(expr)) {
+    extractBinaryExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isIdentifier(expr)) {
+    extractIdentifierExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    extractPropertyAccessExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isElementAccessExpression(expr)) {
+    extractElementAccessExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isCallExpression(expr)) {
+    extractCallExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isArrayLiteralExpression(expr)) {
+    extractArrayLiteralExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isConditionalExpression(expr)) {
+    extractConditionalExpression(expr, context, line, componentName);
+    return;
+  }
+  if (ts.isObjectLiteralExpression(expr)) {
+    extractObjectLiteralExpression(expr, context, line, componentName);
   }
 }
 
