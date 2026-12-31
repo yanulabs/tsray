@@ -394,6 +394,8 @@ describe("client paths and validation", () => {
     fs.mkdirSync(winDir, { recursive: true });
     fs.writeFileSync(path.join(winDir, "wincmd.EXE"), "binary", { mode: 0o755 });
     fs.chmodSync(path.join(winDir, "wincmd.EXE"), 0o755);
+    fs.writeFileSync(path.join(winDir, "extensionless"), "binary", { mode: 0o755 });
+    fs.chmodSync(path.join(winDir, "extensionless"), 0o755);
 
     expect(commandExists("fakecmd", { env: { PATH: first }, platform: "linux" })).toBe(false);
     expect(commandExists("realcmd", { env: { PATH: `${first}:${second}` }, platform: "linux" })).toBe(true);
@@ -401,6 +403,18 @@ describe("client paths and validation", () => {
     expect(
       commandExists("wincmd", {
         env: { Path: `${first};${winDir}`, PATHEXT: ".EXE" },
+        platform: "win32",
+      })
+    ).toBe(true);
+    expect(
+      commandExists("extensionless", {
+        env: { Path: winDir, PATHEXT: ".EXE;" },
+        platform: "win32",
+      })
+    ).toBe(false);
+    expect(
+      commandExists("wincmd", {
+        env: { path: "", pAtH: winDir },
         platform: "win32",
       })
     ).toBe(true);

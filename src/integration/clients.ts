@@ -213,13 +213,15 @@ export function commandExists(command: string, options: ClientPathOptions = {}):
     platform === "win32"
       ? nonEmpty(env.Path) ??
         nonEmpty(env.PATH) ??
-        Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ??
+        Object.entries(env).find(
+          ([key, value]) => key.toLowerCase() === "path" && nonEmpty(value) !== undefined
+        )?.[1] ??
         ""
       : env.PATH ?? "";
   const delimiter = platform === "win32" ? ";" : ":";
   const suffixes =
     platform === "win32"
-      ? (nonEmpty(env.PATHEXT) ?? ".EXE;.CMD;.BAT;.COM").split(";")
+      ? (nonEmpty(env.PATHEXT) ?? ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
       : [""];
   for (const directory of pathValue.split(delimiter)) {
     if (!directory) continue;
