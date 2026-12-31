@@ -53,6 +53,12 @@ export function runArchitecturalDiff(
 ): DiffResult {
   const validatedGates = validateDiffGates(failOnGates);
   const headIndexer = new TsReactIndexer(repoPath, indexerOptions);
+
+  // Validate the git repository and base ref before paying for a full HEAD index.
+  const gitTop = fs.realpathSync(git(headIndexer.root, ["rev-parse", "--show-toplevel"]));
+  const headSha = git(gitTop, ["rev-parse", "HEAD"]);
+  git(gitTop, ["rev-parse", "--verify", `${baseRef}^{commit}`]);
+
   const seedPath = resolveDbPaths(headIndexer.root, headIndexer.projectId, process.env.TSRAY_DB).workingPath;
   const seed = process.env.TSRAY_DIFF_SEED !== "0" && seedPath !== ":memory:"
     ? new ReadOnlyProjectCacheStore(seedPath)
@@ -61,16 +67,6 @@ export function runArchitecturalDiff(
   let headSnapshot: ReturnType<TsReactIndexer["buildIndex"]>;
   try {
     headSnapshot = headIndexer.buildIndex({ fullDiagnostics: true });
-  } catch (error) {
-    seed?.close();
-    throw error;
-  }
-
-  let gitTop: string;
-  let headSha: string;
-  try {
-    gitTop = fs.realpathSync(git(headIndexer.root, ["rev-parse", "--show-toplevel"]));
-    headSha = git(gitTop, ["rev-parse", "HEAD"]);
   } catch (error) {
     seed?.close();
     throw error;
@@ -103,6 +99,7 @@ export function runArchitecturalDiff(
     assertTrackedConfigsDiscovered(temporary, baseTarget, baseSnapshot.tsconfigPaths, {
       workspace: baseIndexer.workspace,
       exclude: baseIndexer.config.exclude,
+      includeTestConfigs: baseIndexer.config.includeTestConfigs,
     });
     if (process.env.TSRAY_DIFF_PROFILE === "1") {
       const baseMetrics = baseSnapshot.projectMetrics;
