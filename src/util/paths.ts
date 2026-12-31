@@ -297,7 +297,7 @@ export function createWorkspaceConfigFilter(
   return (file: string): boolean => {
     const absolute = path.resolve(rootAbs, file);
     const basename = path.basename(absolute);
-    if (!basename.startsWith("tsconfig") || !basename.endsWith(".json")) return false;
+    if (!/^tsconfig(?:\..+)?\.json$/.test(basename)) return false;
     const relative = path.relative(rootAbs, absolute);
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) return false;
     const posix = toPosix(relative);

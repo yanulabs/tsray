@@ -3,8 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DualCacheStore } from "../src/cache/store.js";
+import { DualCacheStore, resolveDbPaths } from "../src/cache/store.js";
 import { createContext } from "../src/cli/command-context.js";
+import { handleDb } from "../src/cli/commands/db-command.js";
 import { handleDiff } from "../src/cli/commands/diff-command.js";
 import { assertTrackedConfigsDiscovered, runArchitecturalDiff } from "../src/cli/diff.js";
 import { TsReactIndexer } from "../src/index/indexer.js";
@@ -331,8 +332,37 @@ describe("workspace scope opt-out (#67)", () => {
     expect(all.graphDigest).not.toBe(scoped.graphDigest);
   });
 
+  it("honors --all-configs for db path project selection", () => {
+    const root = createWorkspaceFixture();
+    withEnv({ TSRAY_WORKSPACE_SCOPE: undefined }, () => {
+      const output: string[] = [];
+      const spy = vi.spyOn(process.stdout, "write").mockImplementation(((
+        chunk: string | Uint8Array
+      ) => {
+        output.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString());
+        return true;
+      }) as typeof process.stdout.write);
+      try {
+        handleDb(["path", root], {
+          workspace: true,
+          summaries: true,
+          "all-configs": true,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+      const all = resolveProject(root, { workspace: true, workspaceScope: false });
+      expect(output.join("")).toBe(`${resolveDbPaths(root, all.projectId).summaryPath}\n`);
+    });
+  });
+
   it("runs architectural diff and base worktree validation in both modes", () => {
     const repo = createWorkspaceFixture();
+    write(
+      repo,
+      "tsconfig-base.json",
+      JSON.stringify({ compilerOptions: { strict: true } })
+    );
     git(repo, ["init", "-q"]);
     git(repo, ["add", "-A"]);
     git(repo, ["commit", "-q", "-m", "base"]);
