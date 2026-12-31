@@ -84,16 +84,42 @@ export function indexProject(
     const resolveSymbolTarget = (
       symbol: ts.Symbol,
       _checker: ts.TypeChecker,
-      _declToId: Map<ts.Node, string>
+      _declToId: Map<ts.Node, string>,
+      preferAccessor?: "get" | "set"
     ): string | null =>
-      resolveSymbolTargetByIdentity(symbol, checker, declToId, declarationIds, context.root);
+      resolveSymbolTargetByIdentity(
+        symbol,
+        checker,
+        declToId,
+        declarationIds,
+        context.root,
+        preferAccessor
+      );
     const resolveDeclarationTarget = (
       targetChecker: ts.TypeChecker,
       node: ts.Node,
-      _declToId: Map<ts.Node, string>
+      _declToId: Map<ts.Node, string>,
+      preferAccessor?: "get" | "set"
     ): string | null => {
       const symbol = targetChecker.getSymbolAtLocation(node);
-      return symbol ? resolveSymbolTarget(symbol, targetChecker, _declToId) : null;
+      return symbol
+        ? resolveSymbolTarget(symbol, targetChecker, _declToId, preferAccessor)
+        : null;
+    };
+    const addSymbolDeclarations = (
+      symbol: ts.Symbol | null | undefined,
+      target: Set<ts.Node>
+    ): void => {
+      if (!symbol) return;
+      let current = symbol;
+      if (current.flags & ts.SymbolFlags.Alias) {
+        try {
+          current = checker.getAliasedSymbol(current);
+        } catch {
+          return;
+        }
+      }
+      for (const declaration of current.getDeclarations() ?? []) target.add(declaration);
     };
 
     // File records and diagnostics.
@@ -141,6 +167,30 @@ export function indexProject(
       const relative = relOf(sourceFile);
       const fileExported = (node: ts.Node): boolean => isExportedNode(node);
       const defaultExported = (node: ts.Node): boolean => isDefaultExportNode(node);
+      const explicitExportDeclarations = new Set<ts.Node>();
+      for (const statement of sourceFile.statements) {
+        if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+          const expression = unwrapExpression(statement.expression);
+          if (ts.isIdentifier(expression)) {
+            addSymbolDeclarations(
+              checker.getSymbolAtLocation(expression),
+              explicitExportDeclarations
+            );
+          }
+        } else if (
+          ts.isExportDeclaration(statement) &&
+          !statement.moduleSpecifier &&
+          statement.exportClause &&
+          ts.isNamedExports(statement.exportClause)
+        ) {
+          for (const specifier of statement.exportClause.elements) {
+            addSymbolDeclarations(
+              checker.getExportSpecifierLocalTargetSymbol(specifier),
+              explicitExportDeclarations
+            );
+          }
+        }
+      }
 
       for (const statement of sourceFile.statements) {
         if (ts.isFunctionDeclaration(statement)) {
@@ -340,10 +390,32 @@ export function indexProject(
         if (ts.isVariableStatement(statement)) {
           const statementExported = fileExported(statement);
           for (const declaration of statement.declarationList.declarations) {
-            if (!declaration.initializer) continue;
+            if (!declaration.initializer) {
+              if (
+                ts.isIdentifier(declaration.name) &&
+                (statementExported || explicitExportDeclarations.has(declaration))
+              ) {
+                registrar.register(
+                  sourceFile,
+                  declaration,
+                  declaration.name.text,
+                  "variable",
+                  null,
+                  true,
+                  false,
+                  null,
+                  checker.typeToString(checker.getTypeAtLocation(declaration))
+                );
+              }
+              continue;
+            }
             if (!ts.isIdentifier(declaration.name)) {
-              if (!statementExported) continue;
-              for (const element of collectBindingElements(declaration.name)) {
+              const elements = collectBindingElements(declaration.name).filter(
+                (element) =>
+                  ts.isIdentifier(element.name) &&
+                  (statementExported || explicitExportDeclarations.has(element))
+              );
+              for (const element of elements) {
                 if (!ts.isIdentifier(element.name)) continue;
                 const bindingName = element.name.text;
                 const bindingType = checker.getTypeAtLocation(element);
@@ -455,7 +527,7 @@ export function indexProject(
               }
             }
 
-            if (fileExported(declaration)) {
+            if (fileExported(declaration) || explicitExportDeclarations.has(declaration)) {
               registrar.register(
                 sourceFile,
                 declaration,

@@ -61,10 +61,15 @@ export function classApiSignature(
       parts.push(`${prefix}${name}${optional}${type}`);
       continue;
     }
-    if (ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) {
+    if (ts.isGetAccessorDeclaration(member)) {
       const parameters = member.parameters.map((parameter) => parameter.getText(sourceFile)).join(", ");
       const returns = member.type ? `: ${member.type.getText(sourceFile)}` : "";
       parts.push(`${prefix}get ${member.name.getText(sourceFile)}(${parameters})${returns}`);
+      continue;
+    }
+    if (ts.isSetAccessorDeclaration(member)) {
+      const parameters = member.parameters.map((parameter) => parameter.getText(sourceFile)).join(", ");
+      parts.push(`${prefix}set ${member.name.getText(sourceFile)}(${parameters})`);
       continue;
     }
     if (ts.isIndexSignatureDeclaration(member)) {
@@ -179,9 +184,57 @@ interface ClassifiedInitializer {
   inner: ts.Expression | null;
 }
 
+export function isReactSymbolOrigin(checker: ts.TypeChecker, expression: ts.Expression): boolean {
+  if (ts.isPropertyAccessExpression(expression)) {
+    const receiver = expression.expression;
+    if (ts.isIdentifier(receiver) && receiver.text === "document") return false;
+    const receiverType = checker.typeToString(checker.getTypeAtLocation(receiver));
+    if (/\b(?:Document|HTMLDocument|XMLDocument)\b/.test(receiverType)) return false;
+  }
+
+  let symbol = checker.getSymbolAtLocation(expression);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    try {
+      symbol = checker.getAliasedSymbol(symbol);
+    } catch {
+      // Fall back to direct symbol inspection.
+    }
+  }
+  const declarations = symbol?.getDeclarations() ?? [];
+  if (declarations.length === 0) {
+    // Unresolved external call (e.g. untyped ambient React): only allow bare
+    // identifier or `React.*` property access.
+    if (ts.isPropertyAccessExpression(expression)) {
+      return ts.isIdentifier(expression.expression) && expression.expression.text === "React";
+    }
+    return ts.isIdentifier(expression);
+  }
+
+  for (const declaration of declarations) {
+    const fileName = declaration.getSourceFile().fileName.replace(/\\/g, "/");
+    if (/(?:^|\/)(?:@types\/)?react(?:\/|\.|-shim\.)/i.test(fileName)) return true;
+    let current: ts.Node | undefined = declaration.parent;
+    while (current) {
+      if (
+        ts.isModuleDeclaration(current) &&
+        ts.isStringLiteral(current.name) &&
+        /^react(?:\/|$)/.test(current.name.text)
+      ) {
+        return true;
+      }
+      if (ts.isModuleDeclaration(current) && ts.isIdentifier(current.name) && current.name.text === "React") {
+        return true;
+      }
+      current = current.parent;
+    }
+  }
+  return false;
+}
+
 export function classifyInitializer(expression: ts.Expression, checker: ts.TypeChecker): ClassifiedInitializer {
   const current = unwrapExpression(expression);
   if (!ts.isCallExpression(current)) return { kind: "expression", inner: null };
+  if (!isReactSymbolOrigin(checker, current.expression)) return { kind: "expression", inner: null };
   const calleeText = current.expression.getText();
   const name = resolvedSymbolName(checker, current.expression) ?? calleeText.split(".").pop() ?? calleeText;
   if (name === "lazy") {
@@ -244,7 +297,8 @@ export function classifyCallable(
     /(^|[.\s|&])(ReactNode|ReactElement|ReactPortal|JSX\.Element|Element)(?=$|[.\s|&<])/.test(returnText) ||
     containsJsx(node) ||
     (ts.isCallExpression(node) &&
-      /(memo|forwardRef|lazy)$/.test(node.expression.getText(sourceFile)));
+      /(memo|forwardRef|lazy)$/.test(node.expression.getText(sourceFile)) &&
+      isReactSymbolOrigin(checker, node.expression));
 
   if (isHocComponent || (isPascalCase && returnsJsx)) {
     const firstParameter = callSignatures[0]?.getParameters()[0];
@@ -288,7 +342,8 @@ export function resolveSymbolTargetByIdentity(
   checker: ts.TypeChecker,
   declToId: Map<ts.Node, string>,
   declarationIds: Map<string, string>,
-  root: string
+  root: string,
+  preferAccessor?: "get" | "set"
 ): string | null {
   let current = symbol;
   if (current.flags & ts.SymbolFlags.Alias) {
@@ -299,7 +354,19 @@ export function resolveSymbolTargetByIdentity(
     }
   }
   const declarations = current.getDeclarations() ?? [];
-  for (const declaration of declarations) {
+  const orderedDeclarations =
+    preferAccessor === "set"
+      ? [
+          ...declarations.filter((declaration) => ts.isSetAccessorDeclaration(declaration)),
+          ...declarations.filter((declaration) => !ts.isSetAccessorDeclaration(declaration)),
+        ]
+      : preferAccessor === "get"
+        ? [
+            ...declarations.filter((declaration) => ts.isGetAccessorDeclaration(declaration)),
+            ...declarations.filter((declaration) => !ts.isGetAccessorDeclaration(declaration)),
+          ]
+        : declarations;
+  for (const declaration of orderedDeclarations) {
     const direct =
       declToId.get(declaration) ??
       declarationIds.get(declarationKey(declaration, root)) ??
@@ -314,6 +381,45 @@ export function resolveSymbolTargetByIdentity(
     }
   }
   return null;
+}
+
+function accessorMemberName(node: ts.GetAccessorDeclaration | ts.SetAccessorDeclaration): string {
+  const baseName = ts.isIdentifier(node.name) ? node.name.text : "";
+  const parent = node.parent;
+  if (!parent || !ts.isClassDeclaration(parent)) return baseName;
+  const seen = new Set<string>();
+  for (const member of parent.members) {
+    if (
+      (ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member)) &&
+      member.name &&
+      ts.isIdentifier(member.name) &&
+      member.body
+    ) {
+      const memberBase = member.name.text;
+      const memberName = seen.has(memberBase)
+        ? `${ts.isGetAccessorDeclaration(member) ? "get" : "set"}:${memberBase}`
+        : memberBase;
+      if (member === node) return memberName;
+      seen.add(memberBase);
+      continue;
+    }
+    if (ts.isMethodDeclaration(member) && member.name && ts.isIdentifier(member.name)) {
+      seen.add(member.name.text);
+      continue;
+    }
+    if (
+      ts.isPropertyDeclaration(member) &&
+      member.name &&
+      ts.isIdentifier(member.name) &&
+      member.initializer
+    ) {
+      const initializer = unwrapExpression(member.initializer);
+      if (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer)) {
+        seen.add(member.name.text);
+      }
+    }
+  }
+  return baseName;
 }
 
 export function symbolIdForDeclaration(node: ts.Node, root: string): string | null {
@@ -356,7 +462,11 @@ export function symbolIdForDeclaration(node: ts.Node, root: string): string | nu
   ) {
     const parent = node.parent;
     if (parent && ts.isClassDeclaration(parent)) {
-      return `sym:${relative}:${parent.name?.text ?? fallbackName}#${node.name.text}`;
+      const memberName =
+        ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)
+          ? accessorMemberName(node)
+          : node.name.text;
+      return `sym:${relative}:${parent.name?.text ?? fallbackName}#${memberName}`;
     }
   }
   if (ts.isExportAssignment(node) && !node.isExportEquals) {

@@ -16,11 +16,13 @@ import type {
 } from "../types.js";
 import type { resolveProject } from "../../util/paths.js";
 import {
+  isReactSymbolOrigin,
   isReferenceIdentifier,
   isTypeOnlyExport,
   isTypeOnlyImport,
   lineOf,
   resolvedSymbolName,
+  symbolIdForDeclaration,
   unwrapExpression,
 } from "./symbol-utils.js";
 import type { ParsedProject, PendingWrap } from "./types.js";
@@ -42,52 +44,38 @@ export interface ProjectEdgeContext {
   declToId: Map<ts.Node, string>;
   relOf(sourceFile: ts.SourceFile): string;
   fileId(relative: string): string;
-  resolveSymbolTarget(symbol: ts.Symbol, checker: ts.TypeChecker, declToId: Map<ts.Node, string>): string | null;
+  resolveSymbolTarget(
+    symbol: ts.Symbol,
+    checker: ts.TypeChecker,
+    declToId: Map<ts.Node, string>,
+    preferAccessor?: "get" | "set"
+  ): string | null;
 }
 
-function isReactSymbolOrigin(checker: ts.TypeChecker, expression: ts.Expression): boolean {
-  if (ts.isPropertyAccessExpression(expression)) {
-    const receiver = expression.expression;
-    if (ts.isIdentifier(receiver) && receiver.text === "document") return false;
-    const receiverType = checker.typeToString(checker.getTypeAtLocation(receiver));
-    if (/\b(?:Document|HTMLDocument|XMLDocument)\b/.test(receiverType)) return false;
+function isWriteAccess(node: ts.PropertyAccessExpression): boolean {
+  let current: ts.Node = node;
+  while (
+    current.parent &&
+    (ts.isParenthesizedExpression(current.parent) ||
+      ts.isAsExpression(current.parent) ||
+      ts.isSatisfiesExpression(current.parent) ||
+      ts.isNonNullExpression(current.parent) ||
+      ts.isTypeAssertionExpression(current.parent))
+  ) {
+    current = current.parent;
   }
-
-  let symbol = checker.getSymbolAtLocation(expression);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-    try {
-      symbol = checker.getAliasedSymbol(symbol);
-    } catch {
-      // Fall back to direct symbol inspection.
-    }
+  const parent = current.parent;
+  if (!parent) return false;
+  if (ts.isBinaryExpression(parent) && parent.left === current) {
+    const operator = parent.operatorToken.kind;
+    return operator >= ts.SyntaxKind.FirstAssignment && operator <= ts.SyntaxKind.LastAssignment;
   }
-  const declarations = symbol?.getDeclarations() ?? [];
-  if (declarations.length === 0) {
-    // Unresolved external call (e.g. untyped ambient React): only allow bare
-    // identifier or `React.*` property access.
-    if (ts.isPropertyAccessExpression(expression)) {
-      return ts.isIdentifier(expression.expression) && expression.expression.text === "React";
-    }
-    return ts.isIdentifier(expression);
-  }
-
-  for (const declaration of declarations) {
-    const fileName = declaration.getSourceFile().fileName.replace(/\\/g, "/");
-    if (/(?:^|\/)(?:@types\/)?react(?:\/|\.|-shim\.)/i.test(fileName)) return true;
-    let current: ts.Node | undefined = declaration.parent;
-    while (current) {
-      if (
-        ts.isModuleDeclaration(current) &&
-        ts.isStringLiteral(current.name) &&
-        /^react(?:\/|$)/.test(current.name.text)
-      ) {
-        return true;
-      }
-      if (ts.isModuleDeclaration(current) && ts.isIdentifier(current.name) && current.name.text === "React") {
-        return true;
-      }
-      current = current.parent;
-    }
+  if (
+    (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) &&
+    (parent.operator === ts.SyntaxKind.PlusPlusToken ||
+      parent.operator === ts.SyntaxKind.MinusMinusToken)
+  ) {
+    return true;
   }
   return false;
 }
@@ -140,12 +128,34 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
     const resolveDeclarationTarget = (
       targetChecker: ts.TypeChecker,
       node: ts.Node,
-      targetDeclToId: Map<ts.Node, string>
+      targetDeclToId: Map<ts.Node, string>,
+      preferAccessor?: "get" | "set"
     ): string | null => {
       const symbol = targetChecker.getSymbolAtLocation(node);
       return symbol
-        ? resolveSymbolTarget(symbol, targetChecker, targetDeclToId)
+        ? resolveSymbolTarget(symbol, targetChecker, targetDeclToId, preferAccessor)
         : null;
+    };
+    const unwrapSymbol = (symbol: ts.Symbol | undefined): ts.Symbol | undefined => {
+      if (!symbol) return undefined;
+      let current = symbol;
+      if (current.flags & ts.SymbolFlags.Alias) {
+        try {
+          current = checker.getAliasedSymbol(current);
+        } catch {
+          return current;
+        }
+      }
+      return current;
+    };
+    const isDirectIndexedSymbol = (symbol: ts.Symbol | undefined): boolean => {
+      const current = unwrapSymbol(symbol);
+      if (!current) return false;
+      return (current.getDeclarations() ?? []).some(
+        (declaration) =>
+          declToId.has(declaration) ||
+          symbolIdForDeclaration(declaration, root) !== null
+      );
     };
     // Add file import edges and symbol-level import/re-export edges.
     const addModuleResolution = (sourceFile: ts.SourceFile, specifier: string): string | null => {
@@ -393,6 +403,16 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
           }
         }
 
+        if (ts.isTaggedTemplateExpression(node)) {
+          const target = resolveDeclarationTarget(checker, node.tag, declToId);
+          if (target) {
+            const targetKind = symbols.get(target)?.kind;
+            const kind: EdgeKind = targetKind === "hook" ? "uses_hook" : "calls";
+            addEdge(currentId, target, kind, relative, line);
+          }
+          skipReferenceNodes.add(node.tag);
+        }
+
         if (ts.isPropertyAccessExpression(node)) {
           // Bare property reads (getters, fields, methods used as values) get
           // a references edge; callees are covered by the calls edge above and
@@ -404,28 +424,32 @@ export function addImportAndWrapperEdges(context: ProjectEdgeContext): {
             ts.isJsxSelfClosingElement(parent) ||
             ts.isTaggedTemplateExpression(parent);
           if (!handledElsewhere) {
-            const target = resolveDeclarationTarget(checker, node, declToId);
-            const targetSymbol = target ? symbols.get(target) : undefined;
-            const parentSymbol =
-              targetSymbol?.parentId ? symbols.get(targetSymbol.parentId) : undefined;
-            // Only emit when the access resolves to an indexed member or a
-            // value. Accesses to unindexed fields/members resolve to the
-            // containing class/interface, which would pollute that type's
-            // references with every property read.
-            const isIndexedMember =
-              parentSymbol !== undefined &&
-              (parentSymbol.kind === "class" ||
-                parentSymbol.kind === "interface" ||
-                parentSymbol.kind === "component");
-            const isValueTarget =
-              targetSymbol !== undefined &&
-              (targetSymbol.kind === "variable" ||
-                targetSymbol.kind === "function" ||
-                targetSymbol.kind === "method");
-            if (target && (isIndexedMember || isValueTarget)) {
+            const write = isWriteAccess(node);
+            const target = resolveDeclarationTarget(
+              checker,
+              node,
+              declToId,
+              write ? "set" : "get"
+            );
+            const propertySymbol =
+              checker.getSymbolAtLocation(node) ?? checker.getSymbolAtLocation(node.name);
+            // Only emit when the access resolves directly to an indexed symbol.
+            // Accesses to unindexed fields/members fall back to the containing
+            // class/interface, which would pollute that type's references with
+            // every property read.
+            if (target && isDirectIndexedSymbol(propertySymbol)) {
               addEdge(currentId, target, "references", relative, line);
               skipReferenceNodes.add(node.name);
             }
+          }
+        }
+
+        if (ts.isQualifiedName(node)) {
+          const target = resolveDeclarationTarget(checker, node, declToId);
+          const symbol = checker.getSymbolAtLocation(node);
+          if (target && isDirectIndexedSymbol(symbol)) {
+            addEdge(currentId, target, "references", relative, line);
+            skipReferenceNodes.add(node.right);
           }
         }
 
