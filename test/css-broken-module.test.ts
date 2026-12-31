@@ -2,9 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type * as CssTree from "css-tree";
 
 vi.mock("css-tree", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("css-tree")>();
+  const actual = await importOriginal<typeof CssTree>();
   return {
     ...actual,
     parse: (source: string, options?: Parameters<typeof actual.parse>[1]) => {
