@@ -38,7 +38,12 @@ function processSegments(
     } else if (expressions.length === 1) {
       const expression = expressions[0]!;
       const targets = new Set<string>();
-      collectModuleTargets(expression.expression, context.moduleImports, targets);
+      collectModuleTargets(
+        expression.expression,
+        context.moduleImports,
+        targets,
+        context.namedModuleImports
+      );
 
       if (targets.size === 0) {
         const literals = collectStringLiteralsFromType(
@@ -183,6 +188,19 @@ export function extractFromExpression(
   }
 
   if (ts.isIdentifier(expr)) {
+    const namedImport = context.namedModuleImports.get(expr.text);
+    if (namedImport) {
+      context.bindings.push({
+        tsFile: context.tsFile,
+        line,
+        componentName,
+        targetCssFile: namedImport.targetCssFile,
+        className: namedImport.className,
+        resolutionKind: "static",
+      });
+      return;
+    }
+
     // Passing the whole module object to a helper makes the concrete classes
     // unknowable, but the module is still in use.
     if (context.moduleImports.has(expr.text)) {
@@ -254,7 +272,16 @@ export function extractFromExpression(
   if (ts.isElementAccessExpression(expr)) {
     const base = unwrap(expr.expression);
     const target = ts.isIdentifier(base) ? context.moduleImports.get(base.text) : undefined;
-    if (!target || !expr.argumentExpression) return;
+    if (!expr.argumentExpression) return;
+    if (!target) {
+      const literals = collectStringLiteralsFromType(
+        context.checker.getTypeAtLocation(expr)
+      );
+      for (const literal of literals) {
+        pushGlobalTokens(literal, context, line, componentName);
+      }
+      return;
+    }
 
     const argument = unwrap(expr.argumentExpression);
     let kind: CssResolutionKind = "static";
@@ -300,6 +327,11 @@ export function extractFromExpression(
       CLASS_NAME_TRANSFORMS.has(callee.name.text)
     ) {
       extractFromExpression(callee.expression, context, line, componentName);
+      if (callee.name.text === "concat") {
+        for (const argument of expr.arguments) {
+          extractFromExpression(argument, context, line, componentName);
+        }
+      }
       return;
     }
 
@@ -307,7 +339,12 @@ export function extractFromExpression(
     // warnings for the target modules rather than guessing the final names.
     const targets = new Set<string>();
     for (const argument of expr.arguments) {
-      collectModuleTargets(argument, context.moduleImports, targets);
+      collectModuleTargets(
+        argument,
+        context.moduleImports,
+        targets,
+        context.namedModuleImports
+      );
     }
     for (const target of targets) {
       context.bindings.push({
